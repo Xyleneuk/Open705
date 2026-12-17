@@ -343,12 +343,52 @@ static const char *lookup_airport_name(const char *s, int len)
     return NULL;
 }
 
+/* Validate ARINC 618 4-char MSN (buf[13..16]) + 6-char Flight ID (buf[17..22]) */
+static int acars_parse_flt(const char *buf, int len, char *flt_out)
+{
+    if (len < 23 || (buf[9] == 'S' && buf[10] == 'Q'))
+        return 0;
+    /* MSN: [A-Z0-9][0-9][0-9][A-Z] e.g. F69A, M01A, S04B */
+    int msn_ok = (((buf[13] >= 'A' && buf[13] <= 'Z') || (buf[13] >= '0' && buf[13] <= '9')) &&
+                  (buf[14] >= '0' && buf[14] <= '9') &&
+                  (buf[15] >= '0' && buf[15] <= '9') &&
+                  (buf[16] >= 'A' && buf[16] <= 'Z'));
+    if (!msn_ok)
+        return 0;
+    /* Flight ID: 2 letters + 1..4 alnum with at least 1 digit (e.g. SQ7395, BA0123, BAW123) */
+    if (!(buf[17] >= 'A' && buf[17] <= 'Z' && buf[18] >= 'A' && buf[18] <= 'Z'))
+        return 0;
+    char raw[7];
+    int n = 0, has_dig = 0;
+    for (int i = 17; i < 23; i++) {
+        char c = buf[i];
+        if (c == ' ') continue;
+        if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+            if (c >= '0' && c <= '9') has_dig = 1;
+            raw[n++] = c;
+        } else {
+            return 0;
+        }
+    }
+    raw[n] = 0;
+    if (n < 3 || !has_dig)
+        return 0;
+    if (flt_out)
+        m_strcopy(flt_out, raw, 10);
+    return 1;
+}
+
 static void acars_human_summary(const char *buf, int len, char *out, int out_sz)
 {
     char lbl[3] = { len > 9 ? buf[9] : '?', len > 10 ? buf[10] : '?', 0 };
     const char *desc = lookup_acars_label(lbl);
     const char *pay = (len > 12) ? (buf + 12) : "";
     while (*pay == ' ') pay++;
+    /* Skip 4-char MSN + 6-char Flight ID so sub-labels like #M1B/#FB match cleanly */
+    if (acars_parse_flt(buf, len, NULL) && len > 23) {
+        pay = buf + 23;
+        while (*pay == ' ') pay++;
+    }
     int plen = (int)strlen(pay);
 
     if (lbl[0] == 'S' && lbl[1] == 'Q') {
@@ -428,14 +468,8 @@ static void acars_handle_frame(const char *buf, int len)
         }
     }
 
-    /* ARINC 618 downlink flight ID (6 chars after msg-seq at offset 17..22) */
-    int fj = 0;
-    if (len >= 23 && !(buf[9] == 'S' && buf[10] == 'Q') &&
-        buf[17] >= 'A' && buf[17] <= 'Z' && buf[18] >= 'A' && buf[18] <= 'Z') {
-        for (int i = 17; i < 23 && i < len && fj < 7; i++)
-            if ((buf[i] >= 'A' && buf[i] <= 'Z') || (buf[i] >= '0' && buf[i] <= '9'))
-                flt[fj++] = buf[i];
-    }
+    /* ARINC 618 downlink flight ID (6 chars after validated 4-char MSN at offset 13..16) */
+    acars_parse_flt(buf, len, flt);
 
     float lat = 999.0f, lon = 999.0f;
     for (int i = 8; i + 10 < len; i++) {
@@ -679,9 +713,11 @@ static void on_ac_row(lv_event_t *e)
     if (idx < 0 || idx >= ac_count || !ac_hist_panel) return;
     ac_sel_hist = idx;
     const struct acars_ac *a = &ac_list[idx];
-    char title[56];
-    lv_snprintf(title, sizeof title, "[%s] %s  (%s)  - %d msgs",
-                a->cc, a->reg, a->airline, a->hist_n);
+    char title[64];
+    if (a->flt[0])
+        lv_snprintf(title, sizeof title, "[%s] %s / %s (%s)", a->cc, a->reg, a->flt, a->airline);
+    else
+        lv_snprintf(title, sizeof title, "[%s] %s (%s) - %d msgs", a->cc, a->reg, a->airline, a->hist_n);
     lv_label_set_text(ac_hist_title, title);
     char body[ACARS_HIST_N * 52]; body[0] = 0;
     for (int i = 0; i < a->hist_n; i++) {

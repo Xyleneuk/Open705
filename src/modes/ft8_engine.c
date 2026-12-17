@@ -175,7 +175,8 @@ static void run_decode_pass(void)
         int snr = (int)(cand_heap[i].score / 2) - 24;
         if (snr < -24) snr = -24;
         if (snr > +15) snr = +15;
-        int hz = (int)st.freq;
+        int hz = (int)(((float)(mon.min_bin + cand_heap[i].freq_offset) +
+                        (float)cand_heap[i].freq_sub / (float)mon.wf.freq_osr) / mon.symbol_period);
         if (rx_cb)
             rx_cb(call, text, snr, hz, is_cq);
     }
@@ -195,8 +196,8 @@ static void ft8_task(void *arg)
             aud_rd = aud_wr;
         }
         uint32_t avail = aud_wr - aud_rd;
-        if ((int)avail >= mon.subblock_size) {
-            int n = mon.subblock_size;
+        if ((int)avail >= mon.block_size) {
+            int n = mon.block_size;
             if (n > 2560) n = 2560;
             for (int i = 0; i < n; i++) {
                 blk_buf[i] = (float)aud_ring[aud_rd & (AUD_RING_N - 1)] * (1.0f / 32768.0f);
