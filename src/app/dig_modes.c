@@ -3,6 +3,8 @@
  * - APRS (1200 bd VHF FM / 300 bd HF USB) RX + Live GPS TX Beacon
  * - CW Auto-Decoder (Narrowband SNR-gated, zero static garbage) + NAVTEX / GMDSS DSC */
 #include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
 #include "app_math.h"
 #include "dig_modes.h"
 #include "theme.h"
@@ -166,8 +168,9 @@ struct acars_ac {
     uint32_t fc1, fc2, fc3;
     float lat, lon;
     int valid_pos;
+    uint32_t pos_tick;                  /* FreeRTOS tick when position was last heard */
     uint32_t seen;
-    char hist[ACARS_HIST_N][48];
+    char hist[ACARS_HIST_N][52];
     int hist_n;
 };
 
@@ -175,10 +178,10 @@ static uint16_t radar_buf[RADAR_W * RADAR_H];
 static lv_obj_t *ac_canvas, *ac_hdr, *ac_rng_lbl;
 static lv_obj_t *ac_row_box[ACARS_VIS_ROWS], *ac_row_lbl[ACARS_VIS_ROWS];
 static lv_obj_t *ac_flag_s1[ACARS_VIS_ROWS], *ac_flag_s2[ACARS_VIS_ROWS], *ac_flag_s3[ACARS_VIS_ROWS];
-static lv_obj_t *ac_flag_v[ACARS_VIS_ROWS]; /* vertical cross bar for UK/England/Swiss/Nordic/Airport */
+static lv_obj_t *ac_flag_v[ACARS_VIS_ROWS]; /* vertical cross / airport tower icon */
 static lv_obj_t *ac_hist_panel, *ac_hist_title, *ac_hist_body;
 static volatile int ac_open;
-static int ac_range_km = 150;
+static int ac_range_km = 50;            /* default 50 km Heathrow local radar */
 static struct acars_ac ac_list[ACARS_MAX_AC];
 static int ac_count, ac_sel_hist = -1;
 static uint32_t ac_msg_cnt;
@@ -301,22 +304,43 @@ static float parse_coord(const char *p, int deg_digits)
 static const char *lookup_acars_label(const char *lbl)
 {
     static const struct { const char *l; const char *d; } t[] = {
-        {"SQ","Ground Squitter"},{"Q0","Link Test"},{"_d","ACK"},
-        {"SA","Media Advisory"},{"H1","Flight/Pos Data"},{"H2","Meteorology"},
-        {"QA","OUT of Gate"},{"QB","OFF Runway"},{"QC","ON Runway"},
-        {"QD","IN at Gate"},{"QE","OUT Fuel"},{"QF","OFF Fuel"},
-        {"QG","Return to Gate"},{"QH","OUT Report"},{"QK","Landing Report"},
-        {"QL","Arrival Report"},{"QM","Arrival Info"},{"QP","OUT/Fuel"},
-        {"QQ","OFF Report"},{"QR","ON Report"},{"QS","IN Report"},
-        {"B6","ATC/CPDLC"},{"B9","ATIS Request"},{"BA","ATC Clearance"},
-        {"5U","Weather Req"},{"5Z","Airline Dispatch"},{"80","Crew/Dispatch"},
-        {"81","Crew/Dispatch"},{"83","Position/Wx"},{"10","Dispatch Msg"},
-        {"15","General Msg"},{"16","Weather/Wx"},{"20","Crew/Ops"},
+        {"SQ","Airport Beacon"},{"Q0","Link Test"},{"_d","ACK"},
+        {"SA","Radio Switch"},{"H1","Avionics/Pos"},{"H2","Weather Obs"},
+        {"QA","Left Gate (OUT)"},{"QB","Takeoff (OFF)"},{"QC","Landed (ON)"},
+        {"QD","At Gate (IN)"},{"QE","OUT + Fuel"},{"QF","OFF + Fuel"},
+        {"QG","Return to Gate"},{"QH","Gate Out"},{"QK","Landed Report"},
+        {"QL","Arrival Msg"},{"QM","Arrival Info"},{"QP","Gate/Fuel"},
+        {"QQ","Takeoff Info"},{"QR","Landing Info"},{"QS","Gate Arrival"},
+        {"Q1","Dep/Arr Msg"},{"Q2","ETA Update"},{"Q3","Clock Update"},
+        {"Q4","Voice Call Req"},{"Q5","Delay Info"},{"Q6","Voice-to-Air"},
+        {"RA","System Status"},{"RB","Flight Info"},{"B6","ATC CPDLC"},
+        {"B9","ATIS Weather"},{"BA","ATC Clearance"},{"5U","Weather Req"},
+        {"5Z","Airline Ops"},{"80","Crew Dispatch"},{"81","Crew Dispatch"},
+        {"83","Position/Wx"},{"10","Dispatch Msg"},{"15","General Msg"},
+        {"16","Weather Msg"},{"20","Crew Ops"},{"21","Position Rpt"},
+        {"22","Position/Alt"},{"24","Fuel/Weight"},{"25","Loadsheet"},
         {"44","Position/Wx"},{"4J","Position/ETA"}
     };
     for (int i = 0; i < (int)(sizeof t / sizeof t[0]); i++)
         if (lbl[0] == t[i].l[0] && lbl[1] == t[i].l[1]) return t[i].d;
-    return "Msg";
+    return "ACARS";
+}
+
+static const char *lookup_airport_name(const char *s, int len)
+{
+    static const struct { const char *c; const char *n; } ap[] = {
+        {"EGLL","Heathrow"},{"EGKK","Gatwick"},{"EGSS","Stansted"},
+        {"EGGW","Luton"},{"EGLC","London City"},{"EGCC","Manchester"},
+        {"EHAM","Amsterdam"},{"LFPG","Paris CDG"},{"EDDF","Frankfurt"},
+        {"EIDW","Dublin"},{"LEMD","Madrid"},{"LIRF","Rome"},
+        {"LSZH","Zurich"},{"KJFK","New York JFK"},{"KLAX","Los Angeles"},
+        {"WSSS","Singapore"},{"OMDB","Dubai"},{"OTHH","Doha"}
+    };
+    for (int i = 0; i + 3 < len; i++) {
+        for (int k = 0; k < (int)(sizeof ap / sizeof ap[0]); k++)
+            if (!memcmp(s + i, ap[k].c, 4)) return ap[k].n;
+    }
+    return NULL;
 }
 
 static void acars_human_summary(const char *buf, int len, char *out, int out_sz)
@@ -325,53 +349,66 @@ static void acars_human_summary(const char *buf, int len, char *out, int out_sz)
     const char *desc = lookup_acars_label(lbl);
     const char *pay = (len > 12) ? (buf + 12) : "";
     while (*pay == ' ') pay++;
+    int plen = (int)strlen(pay);
 
     if (lbl[0] == 'S' && lbl[1] == 'Q') {
-        /* Ground squitter e.g. 02XSLHREGLL05128N00027WV136975/ */
-        char iata[4] = "GND", icao[5] = "----";
-        if (len >= 24) {
-            iata[0] = buf[17]; iata[1] = buf[18]; iata[2] = buf[19]; iata[3] = 0;
-            icao[0] = buf[20]; icao[1] = buf[21]; icao[2] = buf[22]; icao[3] = buf[23]; icao[4] = 0;
-        }
-        /* Find V136975 VDL2 frequency if present */
-        char vdl[12] = "";
+        const char *apn = lookup_airport_name(buf, len);
+        char iata[4] = "GND";
+        if (len >= 20) { iata[0] = buf[17]; iata[1] = buf[18]; iata[2] = buf[19]; iata[3] = 0; }
+        char vdl[14] = "";
         for (int i = 20; i + 6 < len; i++) {
             if (buf[i] == 'V' && buf[i + 1] == '1' && buf[i + 2] >= '0' && buf[i + 2] <= '9') {
-                lv_snprintf(vdl, sizeof vdl, " VDL2 %.3s.%.3s", buf + i + 1, buf + i + 4);
+                lv_snprintf(vdl, sizeof vdl, " VDL %.3s.%.3s", buf + i + 1, buf + i + 4);
                 break;
             }
         }
-        lv_snprintf(out, out_sz, "Airport %s (%s)%s", iata, icao, vdl);
+        lv_snprintf(out, out_sz, "%s%s", apn ? apn : iata, vdl);
         return;
     }
     if (lbl[0] == '_' && lbl[1] == 'd') {
-        lv_snprintf(out, out_sz, "ACK (Message Confirmed)");
+        lv_snprintf(out, out_sz, "ACK (Received OK)");
         return;
     }
     if (lbl[0] == 'Q' && lbl[1] == '0') {
-        lv_snprintf(out, out_sz, "Link Test / Radio Ping");
+        lv_snprintf(out, out_sz, "Radio Link Check");
         return;
     }
     if (lbl[0] == 'S' && lbl[1] == 'A') {
-        char med = pay[0] ? pay[0] : '?';
-        const char *m = (med == 'V') ? "VHF" : (med == '2') ? "VDL2" : (med == 'S') ? "SATCOM" : (med == 'H') ? "HF" : "Link";
-        lv_snprintf(out, out_sz, "Media: %s (%.*s)", m, 16, pay);
+        /* SA media advisory: e.g. 0EV... -> E=Established, L=Lost; V=VHF, 2=VDL2, S=Satcom */
+        const char *act = (plen > 1 && pay[1] == 'L') ? "Lost" : "Active";
+        char mc = (plen > 2) ? pay[2] : (plen > 0 ? pay[0] : '?');
+        const char *m = (mc == 'V') ? "VHF" : (mc == '2') ? "VDL2" : (mc == 'S') ? "SATCOM" : (mc == 'H') ? "HF" : "Datalink";
+        lv_snprintf(out, out_sz, "%s Link %s", m, act);
         return;
     }
-    /* Look for flight level FLxxx or /ALT in payload */
-    char extra[24] = "";
-    for (int i = 0; pay[i] && i < 60; i++) {
+    /* Sub-label translation for H1 avionics/FMS/CPDLC messages */
+    if (lbl[0] == 'H' && lbl[1] == '1' && plen >= 3) {
+        if (!memcmp(pay, "#M1", 3) || !memcmp(pay, "#M2", 3)) desc = "ATC CPDLC";
+        else if (!memcmp(pay, "#DF", 3)) desc = "Flight Data";
+        else if (!memcmp(pay, "#CF", 3)) desc = "Fault Report";
+        else if (!memcmp(pay, "#FB", 3)) desc = "FMS Position";
+        else if (!memcmp(pay, "#MD", 3)) desc = "Maintenance";
+    }
+    /* Extract human-readable Altitude (FLxxx -> xx,000ft), Airport, or Fuel */
+    char extra[32] = "";
+    for (int i = 0; i + 4 < plen && i < 70; i++) {
         if (pay[i] == 'F' && pay[i + 1] == 'L' &&
             pay[i + 2] >= '0' && pay[i + 2] <= '9' &&
-            pay[i + 3] >= '0' && pay[i + 3] <= '9') {
-            lv_snprintf(extra, sizeof extra, " FL%.3s", pay + i + 2);
+            pay[i + 3] >= '0' && pay[i + 3] <= '9' &&
+            pay[i + 4] >= '0' && pay[i + 4] <= '9') {
+            int fl = (pay[i + 2] - '0') * 100 + (pay[i + 3] - '0') * 10 + (pay[i + 4] - '0');
+            lv_snprintf(extra, sizeof extra, " %d00ft", fl);
             break;
         }
     }
+    const char *apn = lookup_airport_name(pay, plen);
+    if (apn && !extra[0])
+        lv_snprintf(extra, sizeof extra, " (%s)", apn);
+
     if (pay[0])
-        lv_snprintf(out, out_sz, "%s%s: %.24s", desc, extra, pay);
+        lv_snprintf(out, out_sz, "%s%s: %.20s", desc, extra, pay);
     else
-        lv_snprintf(out, out_sz, "%s [%s]", desc, lbl);
+        lv_snprintf(out, out_sz, "%s", desc);
 }
 
 static void acars_handle_frame(const char *buf, int len)
@@ -464,6 +501,7 @@ static void acars_handle_frame(const char *buf, int len)
         ac_list[slot].lat = lat;
         ac_list[slot].lon = lon;
         ac_list[slot].valid_pos = 1;
+        ac_list[slot].pos_tick = xTaskGetTickCount();
     }
     ac_msg_cnt++;
     ac_list[slot].seen = ac_msg_cnt;
@@ -547,10 +585,37 @@ static void radar_circle(int cx, int cy, int r, uint16_t c)
     }
 }
 
+/* Compact 3x5 bitmap font for radar blip flight-number labels */
+static void radar_char(int x, int y, char c, uint16_t col)
+{
+    static const uint16_t g_num[10] = {
+        0x7B6F, 0x2497, 0x73E7, 0x72CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF
+    };
+    static const uint16_t g_alp[26] = {
+        0x2BED, 0x6BEF, 0x7927, 0x6B6E, 0x79E7, 0x79E4, 0x79EF, 0x5BED, 0x7497, 0x249E,
+        0x5BAD, 0x4927, 0x5F6D, 0x7B6D, 0x7B6F, 0x7BE4, 0x7B6B, 0x7BAD, 0x79CF, 0x7492,
+        0x5B6F, 0x5B6A, 0x5B7F, 0x5AAD, 0x5AA2, 0x72A7
+    };
+    uint16_t bits = 0;
+    if (c >= '0' && c <= '9') bits = g_num[c - '0'];
+    else if (c >= 'A' && c <= 'Z') bits = g_alp[c - 'A'];
+    else if (c == '-') bits = 0x01C0;
+    for (int row = 0; row < 5; row++)
+        for (int col_i = 0; col_i < 3; col_i++)
+            if (bits & (1u << (14 - (row * 3 + col_i))))
+                radar_px(x + col_i, y + row, col);
+}
+
+static void radar_text(int x, int y, const char *s, uint16_t col)
+{
+    for (int i = 0; s[i] && i < 6; i++)
+        radar_char(x + i * 4, y, s[i], col);
+}
+
 static void radar_redraw(void)
 {
     uint16_t bg = rgb565(6, 18, 12), ring = rgb565(20, 105, 55), axis = rgb565(14, 65, 36);
-    uint16_t self_c = rgb565(0, 230, 255), blip_c = rgb565(255, 210, 40);
+    uint16_t self_c = rgb565(0, 230, 255), blip_c = rgb565(255, 210, 40), ap_c = rgb565(80, 255, 160);
     for (int i = 0; i < RADAR_W * RADAR_H; i++) radar_buf[i] = bg;
     int cx = RADAR_W / 2, cy = RADAR_H / 2, max_r = (RADAR_H / 2) - 6;
     for (int x = cx - max_r; x <= cx + max_r; x++) radar_px(x, cy, axis);
@@ -564,17 +629,36 @@ static void radar_redraw(void)
 
     float my_lat, my_lon; int is_gps;
     get_my_pos(&my_lat, &my_lon, &is_gps);
+    TickType_t now_tk = xTaskGetTickCount();
+
     for (int i = 0; i < ac_count; i++) {
         if (!ac_list[i].valid_pos) continue;
+        /* Auto-expire radar blip after 60 seconds without a fresh position ping */
+        if ((now_tk - ac_list[i].pos_tick) > pdMS_TO_TICKS(60000))
+            continue;
         float dk, brg;
         dist_bearing_km(my_lat, my_lon, ac_list[i].lat, ac_list[i].lon, &dk, &brg);
         if (dk > (float)ac_range_km) continue;
         float r = (dk / (float)ac_range_km) * (float)max_r;
         float rad = brg * PI_F / 180.0f;
         int px = cx + (int)(r * sinf(rad)), py = cy - (int)(r * cosf(rad));
-        for (int dy = -2; dy <= 2; dy++)
-            for (int dx = -2; dx <= 2; dx++)
-                radar_px(px + dx, py + dy, blip_c);
+        int is_gnd = (strlen(ac_list[i].reg) >= 4 && !memcmp(ac_list[i].reg + strlen(ac_list[i].reg) - 4, "-GND", 4));
+        if (is_gnd) {
+            /* Airport diamond icon on radar */
+            for (int d = -2; d <= 2; d++) {
+                radar_px(px + d, py, ap_c);
+                radar_px(px, py + d, ap_c);
+            }
+            char tag[4] = { ac_list[i].reg[0], ac_list[i].reg[1], ac_list[i].reg[2], 0 };
+            radar_text(px + 4, py - 2, tag, ap_c);
+        } else {
+            for (int dy = -2; dy <= 2; dy++)
+                for (int dx = -2; dx <= 2; dx++)
+                    radar_px(px + dx, py + dy, blip_c);
+            const char *lbl = ac_list[i].flt[0] ? ac_list[i].flt : ac_list[i].reg;
+            int tx = (px > RADAR_W - 28) ? (px - 26) : (px + 4);
+            radar_text(tx, py - 2, lbl, blip_c);
+        }
     }
     if (ac_canvas) lv_obj_invalidate(ac_canvas);
 }
@@ -704,36 +788,48 @@ void acars_ui_update(void)
             lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_COVER, 0);
             lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_COVER, 0);
             if (is_gnd) {
-                /* Airport Ground Station badge: aviation navy + amber tower/runway cross */
-                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0x0B2D5C), 0);
+                /* Airport Control Tower icon: sky-blue top, cyan cab, slate tower shaft */
+                lv_obj_set_pos(ac_flag_s1[r], 5, 5);   lv_obj_set_size(ac_flag_s1[r], 18, 5);
+                lv_obj_set_pos(ac_flag_s2[r], 7, 10);  lv_obj_set_size(ac_flag_s2[r], 14, 4);
+                lv_obj_set_pos(ac_flag_s3[r], 5, 22);  lv_obj_set_size(ac_flag_s3[r], 18, 4);
+                lv_obj_set_pos(ac_flag_v[r], 11, 14);  lv_obj_set_size(ac_flag_v[r], 6,  8);
+                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0x40CEEC), 0);
                 lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(0xFFB840), 0);
-                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0x0B2D5C), 0);
-                lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xFFB840), 0);
+                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0x60DC8C), 0);
+                lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xDCE8F4), 0);
                 lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_COVER, 0);
             } else if (!strcmp(a->cc, "UK")) {
                 /* England St George's Cross: crisp white field + red cross */
+                lv_obj_set_pos(ac_flag_s1[r], 5,  5);  lv_obj_set_size(ac_flag_s1[r], 18, 7);
+                lv_obj_set_pos(ac_flag_s2[r], 5, 12);  lv_obj_set_size(ac_flag_s2[r], 18, 7);
+                lv_obj_set_pos(ac_flag_s3[r], 5, 19);  lv_obj_set_size(ac_flag_s3[r], 18, 7);
+                lv_obj_set_pos(ac_flag_v[r], 12,  5);  lv_obj_set_size(ac_flag_v[r],  4, 21);
                 lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0xFFFFFF), 0);
                 lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(0xCE1124), 0);
                 lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0xFFFFFF), 0);
                 lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xCE1124), 0);
                 lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_COVER, 0);
             } else {
+                lv_obj_set_pos(ac_flag_s1[r], 5,  5);  lv_obj_set_size(ac_flag_s1[r], 18, 7);
+                lv_obj_set_pos(ac_flag_s2[r], 5, 12);  lv_obj_set_size(ac_flag_s2[r], 18, 7);
+                lv_obj_set_pos(ac_flag_s3[r], 5, 19);  lv_obj_set_size(ac_flag_s3[r], 18, 7);
                 lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(a->fc1), 0);
                 lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(a->fc2), 0);
                 lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(a->fc3), 0);
                 lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_TRANSP, 0);
             }
             const char *last_m = a->hist_n > 0 ? a->hist[a->hist_n - 1] : "";
-            if (strlen(last_m) > 6) last_m += 6; /* skip HH:MM prefix for snippet */
-            char txt[84];
+            if (strlen(last_m) > 6) last_m += 6;
+            char txt[96];
             if (a->valid_pos) {
                 float dk, brg;
                 dist_bearing_km(lat, lon, a->lat, a->lon, &dk, &brg);
-                lv_snprintf(txt, sizeof txt, "%s %s %s %dkm %03d*\n%.34s",
-                            a->cc, a->reg, a->flt, (int)dk, (int)brg, last_m);
+                lv_snprintf(txt, sizeof txt, "%s %s %s %dkm\n%s | %.20s",
+                            a->reg, a->flt, is_gnd ? "APT" : a->cc, (int)dk,
+                            is_gnd ? "Airport" : a->airline, last_m);
             } else {
-                lv_snprintf(txt, sizeof txt, "%s %s %s (%s)\n%.34s",
-                            a->cc, a->reg, a->flt, a->airline, last_m);
+                lv_snprintf(txt, sizeof txt, "%s %s (%s)\n%s | %.20s",
+                            a->reg, a->flt, a->cc, a->airline, last_m);
             }
             lv_label_set_text(ac_row_lbl[r], txt);
         } else {
