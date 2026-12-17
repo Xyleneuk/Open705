@@ -150,7 +150,7 @@ static uint32_t ac_msg_cnt;
 static float ac_ph, ac_ix1, ac_ix2, ac_iy1, ac_iy2, ac_qx1, ac_qx2, ac_qy1, ac_qy2;
 static float ac_pi, ac_pq, ac_sym_phase, ac_sig_lvl;
 static float ac_d_hist[7];
-static int ac_d_idx, ac_prev_s;
+static int ac_d_idx, ac_prev_s, ac_cur_bit = 1;
 static uint32_t ac_syn_cnt;
 struct ac_dec {
     uint32_t shift;
@@ -349,22 +349,24 @@ static void acars_sample(int16_t s)
     float sum = 0.0f;
     for (int k = 0; k < 7; k++) sum += ac_d_hist[k];
 
-    /* Zero-crossing symbol clock recovery */
+    /* Zero-crossing symbol clock recovery (snap toward bit center on tone edge) */
     int cur_s = sum > 0.0f ? 1 : 0;
     if (cur_s != ac_prev_s) {
         ac_prev_s = cur_s;
-        if (ac_sym_phase < 0.45f) ac_sym_phase += 0.14f;
-        else if (ac_sym_phase > 0.55f) ac_sym_phase -= 0.14f;
+        ac_sym_phase += 0.45f * (0.5f - ac_sym_phase);
     }
 
     ac_sym_phase += 2400.0f / FS_AUD;
     if (ac_sym_phase >= 1.0f) {
         ac_sym_phase -= 1.0f;
-        int tone = sum > 0.0f ? 1 : 0;  /* 1 = 2400 Hz, 0 = 1200 Hz */
-        acars_feed_bit(&ac_d0, tone);
-        int nrzi = (tone == ac_d1.prev_tone) ? 1 : 0;
-        ac_d1.prev_tone = tone;
-        acars_feed_bit(&ac_d1, nrzi);
+        /* True ARINC 618 differential MSK:
+         * 2400 Hz (sum > 0) = same bit as previous;
+         * 1200 Hz (sum <= 0) = flip bit from previous!
+         * Run both polarities (ac_cur_bit and ac_cur_bit ^ 1) for initial-state invariance. */
+        if (sum <= 0.0f)
+            ac_cur_bit ^= 1;
+        acars_feed_bit(&ac_d0, ac_cur_bit);
+        acars_feed_bit(&ac_d1, ac_cur_bit ^ 1);
     }
 }
 
