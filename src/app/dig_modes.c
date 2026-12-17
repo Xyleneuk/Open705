@@ -145,27 +145,43 @@ static struct acars_ac ac_list[ACARS_MAX_AC];
 static int ac_count, ac_sel_hist = -1;
 static uint32_t ac_msg_cnt;
 
-/* 2400 bd ARINC 618 MSK demodulator (1800 Hz baseband + 2-pole 1100 Hz Butterworth LPF +
- * FM discriminator + 7-sample matched filter + dual direct/NRZI sync + odd-parity check) */
+/* 2400 bd ARINC 618 MSK demodulator (verified on live Heathrow EGLL recording):
+ * 1800 Hz mixer + 2-pole 1100 Hz Butterworth LPF + baseband FM discriminator +
+ * 7-sample matched filter + 4 fixed clock phases (0/0.25/0.5/0.75, zero PLL jitter)
+ * + exact ARINC 618 differential bit decode + CRC-16-Kermit (0x8408) verification! */
 static float ac_ph, ac_ix1, ac_ix2, ac_iy1, ac_iy2, ac_qx1, ac_qx2, ac_qy1, ac_qy2;
-static float ac_pi, ac_pq, ac_sym_phase, ac_sig_lvl;
+static float ac_pi, ac_pq, ac_sig_lvl;
 static float ac_d_hist[7];
-static int ac_d_idx, ac_prev_s, ac_cur_bit = 1;
-static uint32_t ac_syn_cnt;
+static int ac_d_idx;
+static uint32_t ac_syn_cnt, ac_samp_idx, ac_last_hit;
+
 struct ac_dec {
     uint32_t shift;
-    int in_frame, bit_cnt, byte_idx, bad_par, prev_tone;
+    int in_frame, bit_cnt, raw_n, crc_n;
     uint8_t cur_byte;
-    char frame[128];
+    uint8_t raw[128];
 };
-static struct ac_dec ac_d0, ac_d1;      /* d0: direct 2400=1/1200=0, d1: NRZI */
+struct ac_lane {
+    float ph;
+    int cur_bit;
+    struct ac_dec d0, d1;
+};
+static struct ac_lane ac_lanes[4] = {
+    { .ph = 0.00f, .cur_bit = 1 },
+    { .ph = 0.25f, .cur_bit = 1 },
+    { .ph = 0.50f, .cur_bit = 1 },
+    { .ph = 0.75f, .cur_bit = 1 },
+};
 
-static int odd_parity_ok(uint8_t b)
+static uint16_t acars_crc16(const uint8_t *data, int len)
 {
-    uint8_t p = b ^ (b >> 4);
-    p ^= (p >> 2);
-    p ^= (p >> 1);
-    return (p & 1);
+    uint16_t crc = 0;
+    for (int i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0x8408u) : (uint16_t)(crc >> 1);
+    }
+    return crc;
 }
 
 static void acars_handle_frame(const char *buf, int len);
@@ -174,12 +190,12 @@ static void acars_feed_bit(struct ac_dec *d, int bit)
 {
     if (!d->in_frame) {
         d->shift = ((d->shift >> 1) | ((uint32_t)bit << 31));
-        /* Match exact ARINC 618 on-air 24-bit SYN(0x16) SYN(0x16) SOH(0x01) */
+        /* Exact ARINC 618 on-air 24-bit SYN(0x16) SYN(0x16) SOH(0x01) */
         if (((d->shift >> 8) & 0xFFFFFFu) == 0x011616u) {
             d->in_frame = 1;
             d->bit_cnt = 0;
-            d->byte_idx = 0;
-            d->bad_par = 0;
+            d->raw_n = 0;
+            d->crc_n = 0;
             d->cur_byte = 0;
             ac_syn_cnt++;
         }
@@ -187,29 +203,37 @@ static void acars_feed_bit(struct ac_dec *d, int bit)
     }
     d->cur_byte = (uint8_t)((d->cur_byte >> 1) | (bit << 7));
     if (++d->bit_cnt == 8) {
-        uint8_t raw = d->cur_byte;
-        uint8_t ch = raw & 0x7F;
+        uint8_t b = d->cur_byte;
         d->bit_cnt = 0;
         d->cur_byte = 0;
-        if (!odd_parity_ok(raw)) {
-            if (++d->bad_par > 2) {     /* reject jibberish immediately */
+        if (d->crc_n > 0) {
+            if (d->raw_n < (int)sizeof(d->raw)) d->raw[d->raw_n++] = b;
+            if (++d->crc_n == 3) {
+                int plen = d->raw_n - 2;
+                if (plen >= 12) {
+                    uint16_t got = (uint16_t)(d->raw[plen] | ((uint16_t)d->raw[plen + 1] << 8));
+                    if (acars_crc16(d->raw, plen) == got && (ac_samp_idx - ac_last_hit) > 800u) {
+                        ac_last_hit = ac_samp_idx;
+                        char txt[128];
+                        int n = plen - 1;       /* strip ETX/ETB */
+                        if (n > 126) n = 126;
+                        for (int k = 0; k < n; k++) {
+                            uint8_t ch = d->raw[k] & 0x7Fu;
+                            txt[k] = (ch >= 0x20 && ch <= 0x7E) ? (char)ch : ' ';
+                        }
+                        txt[n] = 0;
+                        acars_handle_frame(txt, n);
+                    }
+                }
                 d->in_frame = 0;
-                return;
             }
+            return;
         }
-        if (ch == 0x03 || ch == 0x17) { /* ETX / ETB: valid end of frame */
-            if (d->byte_idx >= 12 && d->bad_par <= 1) {
-                d->frame[d->byte_idx] = 0;
-                acars_handle_frame(d->frame, d->byte_idx);
-            }
-            d->in_frame = 0;
-        } else if (d->byte_idx >= (int)sizeof(d->frame) - 2) {
-            d->in_frame = 0;
-        } else if (ch >= 0x20 && ch <= 0x7E) {
-            d->frame[d->byte_idx++] = (char)ch;
-        } else if (ch == 0x02 || ch == 0x15) {
-            d->frame[d->byte_idx++] = ' ';
-        }
+        uint8_t ch = b & 0x7Fu;
+        if (d->raw_n < (int)sizeof(d->raw) - 3) d->raw[d->raw_n++] = b;
+        else { d->in_frame = 0; return; }
+        if (ch == 0x03 || ch == 0x17)
+            d->crc_n = 1;
     }
 }
 
@@ -243,7 +267,15 @@ static void acars_handle_frame(const char *buf, int len)
     int j = 0;
     for (int i = 1; i < 8 && i < len && j < 9; i++)
         if (buf[i] > ' ' && buf[i] != '.') reg[j++] = buf[i];
-    if (!reg[0]) m_strcopy(reg, "ACFT", sizeof reg);
+    if (!reg[0]) {
+        /* Ground station squitter (e.g. SQ 02XSLHREGLL...) */
+        if (len >= 23 && buf[9] == 'S' && buf[10] == 'Q') {
+            reg[0] = buf[17]; reg[1] = buf[18]; reg[2] = buf[19];
+            reg[3] = '-'; reg[4] = 'G'; reg[5] = 'N'; reg[6] = 'D'; reg[7] = 0;
+        } else {
+            m_strcopy(reg, "ACFT", sizeof reg);
+        }
+    }
 
     /* Extract optional flight ID if present after label */
     int fj = 0;
@@ -270,6 +302,22 @@ static void acars_handle_frame(const char *buf, int len)
             }
         }
         if (lat < 900.0f) break;
+    }
+    /* Also parse ground-squitter trailing N/S E/W coords like 05128N00027W */
+    if (lat >= 900.0f) {
+        for (int i = 12; i + 11 < len; i++) {
+            if ((buf[i + 5] == 'N' || buf[i + 5] == 'S') &&
+                (buf[i + 11] == 'E' || buf[i + 11] == 'W') &&
+                buf[i] >= '0' && buf[i] <= '9') {
+                float la = parse_coord(buf + i + 1, 2);
+                float lo = parse_coord(buf + i + 6, 3);
+                if (la <= 90.0f && lo <= 180.0f) {
+                    lat = (buf[i + 5] == 'S') ? -la : la;
+                    lon = (buf[i + 11] == 'W') ? -lo : lo;
+                    break;
+                }
+            }
+        }
     }
 
     int slot = -1;
@@ -348,25 +396,18 @@ static void acars_sample(int16_t s)
     ac_d_idx = (ac_d_idx + 1) % 7;
     float sum = 0.0f;
     for (int k = 0; k < 7; k++) sum += ac_d_hist[k];
+    ac_samp_idx++;
 
-    /* Zero-crossing symbol clock recovery (snap toward bit center on tone edge) */
-    int cur_s = sum > 0.0f ? 1 : 0;
-    if (cur_s != ac_prev_s) {
-        ac_prev_s = cur_s;
-        ac_sym_phase += 0.45f * (0.5f - ac_sym_phase);
-    }
-
-    ac_sym_phase += 2400.0f / FS_AUD;
-    if (ac_sym_phase >= 1.0f) {
-        ac_sym_phase -= 1.0f;
-        /* True ARINC 618 differential MSK:
-         * 2400 Hz (sum > 0) = same bit as previous;
-         * 1200 Hz (sum <= 0) = flip bit from previous!
-         * Run both polarities (ac_cur_bit and ac_cur_bit ^ 1) for initial-state invariance. */
-        if (sum <= 0.0f)
-            ac_cur_bit ^= 1;
-        acars_feed_bit(&ac_d0, ac_cur_bit);
-        acars_feed_bit(&ac_d1, ac_cur_bit ^ 1);
+    /* 4 fixed clock phases (0.00, 0.25, 0.50, 0.75): zero PLL jitter, guaranteed <= 0.125 bit error */
+    for (int ln = 0; ln < 4; ln++) {
+        ac_lanes[ln].ph += 2400.0f / FS_AUD;
+        if (ac_lanes[ln].ph >= 1.0f) {
+            ac_lanes[ln].ph -= 1.0f;
+            if (sum <= 0.0f)
+                ac_lanes[ln].cur_bit ^= 1;
+            acars_feed_bit(&ac_lanes[ln].d0, ac_lanes[ln].cur_bit);
+            acars_feed_bit(&ac_lanes[ln].d1, ac_lanes[ln].cur_bit ^ 1);
+        }
     }
 }
 
