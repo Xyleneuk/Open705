@@ -145,12 +145,70 @@ static struct acars_ac ac_list[ACARS_MAX_AC];
 static int ac_count, ac_sel_hist = -1;
 static uint32_t ac_msg_cnt;
 
-/* 2400 bd MSK demodulator state with zero-crossing clock recovery */
-static float ac_p1, ac_p2, ac_i1, ac_q1, ac_i2, ac_q2, ac_bit_acc, ac_sym_phase;
-static uint32_t ac_shift;
-static int ac_in_frame, ac_bit_cnt, ac_byte_idx, ac_prev_s, ac_inv;
-static uint8_t ac_cur_byte;
-static char ac_frame[128];
+/* 2400 bd ARINC 618 MSK demodulator (1800 Hz baseband FM discriminator +
+ * 7-sample matched filter + dual direct/NRZI sync + strict odd-parity check) */
+static float ac_ph, ac_i, ac_q, ac_pi, ac_pq, ac_sym_phase;
+static float ac_d_hist[7];
+static int ac_d_idx, ac_prev_s;
+struct ac_dec {
+    uint32_t shift;
+    int in_frame, bit_cnt, byte_idx, bad_par, prev_tone;
+    uint8_t cur_byte;
+    char frame[128];
+};
+static struct ac_dec ac_d0, ac_d1;      /* d0: direct 2400=1/1200=0, d1: NRZI */
+
+static int odd_parity_ok(uint8_t b)
+{
+    uint8_t p = b ^ (b >> 4);
+    p ^= (p >> 2);
+    p ^= (p >> 1);
+    return (p & 1);
+}
+
+static void acars_handle_frame(const char *buf, int len);
+
+static void acars_feed_bit(struct ac_dec *d, int bit)
+{
+    if (!d->in_frame) {
+        d->shift = ((d->shift >> 1) | ((uint32_t)bit << 31));
+        /* Match exact ARINC 618 on-air 24-bit SYN(0x16) SYN(0x16) SOH(0x01) */
+        if (((d->shift >> 8) & 0xFFFFFFu) == 0x011616u) {
+            d->in_frame = 1;
+            d->bit_cnt = 0;
+            d->byte_idx = 0;
+            d->bad_par = 0;
+            d->cur_byte = 0;
+        }
+        return;
+    }
+    d->cur_byte = (uint8_t)((d->cur_byte >> 1) | (bit << 7));
+    if (++d->bit_cnt == 8) {
+        uint8_t raw = d->cur_byte;
+        uint8_t ch = raw & 0x7F;
+        d->bit_cnt = 0;
+        d->cur_byte = 0;
+        if (!odd_parity_ok(raw)) {
+            if (++d->bad_par > 2) {     /* reject jibberish immediately */
+                d->in_frame = 0;
+                return;
+            }
+        }
+        if (ch == 0x03 || ch == 0x17) { /* ETX / ETB: valid end of frame */
+            if (d->byte_idx >= 12 && d->bad_par <= 1) {
+                d->frame[d->byte_idx] = 0;
+                acars_handle_frame(d->frame, d->byte_idx);
+            }
+            d->in_frame = 0;
+        } else if (d->byte_idx >= (int)sizeof(d->frame) - 2) {
+            d->in_frame = 0;
+        } else if (ch >= 0x20 && ch <= 0x7E) {
+            d->frame[d->byte_idx++] = (char)ch;
+        } else if (ch == 0x02 || ch == 0x15) {
+            d->frame[d->byte_idx++] = ' ';
+        }
+    }
+}
 
 static float parse_coord(const char *p, int deg_digits)
 {
@@ -259,54 +317,44 @@ static void acars_handle_frame(const char *buf, int len)
 
 static void acars_sample(int16_t s)
 {
+    /* Mix 16 kHz audio down by 1800 Hz carrier -> baseband +-600 Hz MSK */
     float x = (float)s * (1.0f / 32768.0f);
-    ac_p1 += 2.0f * PI_F * 1200.0f / FS_AUD;
-    ac_p2 += 2.0f * PI_F * 2400.0f / FS_AUD;
-    if (ac_p1 > 2.0f * PI_F) ac_p1 -= 2.0f * PI_F;
-    if (ac_p2 > 2.0f * PI_F) ac_p2 -= 2.0f * PI_F;
+    ac_ph += 2.0f * PI_F * 1800.0f / FS_AUD;
+    if (ac_ph > 2.0f * PI_F) ac_ph -= 2.0f * PI_F;
 
-    ac_i1 = 0.72f * ac_i1 + 0.28f * x * cosf(ac_p1);
-    ac_q1 = 0.72f * ac_q1 + 0.28f * x * sinf(ac_p1);
-    ac_i2 = 0.72f * ac_i2 + 0.28f * x * cosf(ac_p2);
-    ac_q2 = 0.72f * ac_q2 + 0.28f * x * sinf(ac_p2);
+    float ci = x * cosf(ac_ph);
+    float cq = -x * sinf(ac_ph);
+    /* Fast 1-pole LPF (~1200 Hz) to remove 2*1800=3600 Hz image */
+    ac_i = 0.55f * ac_i + 0.45f * ci;
+    ac_q = 0.55f * ac_q + 0.45f * cq;
 
-    float diff = (ac_i2 * ac_i2 + ac_q2 * ac_q2) - (ac_i1 * ac_i1 + ac_q1 * ac_q1);
-    int cur_s = diff > 0.0f ? 1 : 0;
+    /* Baseband FM discriminator: + for 2400 Hz (+600 Hz), - for 1200 Hz (-600 Hz) */
+    float dphi = ac_q * ac_pi - ac_i * ac_pq;
+    ac_pi = ac_i;
+    ac_pq = ac_q;
+
+    /* 7-sample (1 bit @ 2400 bd / 16 kHz) matched moving-average filter */
+    ac_d_hist[ac_d_idx] = dphi;
+    ac_d_idx = (ac_d_idx + 1) % 7;
+    float sum = 0.0f;
+    for (int k = 0; k < 7; k++) sum += ac_d_hist[k];
+
+    /* Zero-crossing symbol clock recovery */
+    int cur_s = sum > 0.0f ? 1 : 0;
     if (cur_s != ac_prev_s) {
         ac_prev_s = cur_s;
-        /* Nudge symbol clock toward bit center on every tone transition */
-        if (ac_sym_phase < 0.45f) ac_sym_phase += 0.12f;
-        else if (ac_sym_phase > 0.55f) ac_sym_phase -= 0.12f;
+        if (ac_sym_phase < 0.45f) ac_sym_phase += 0.14f;
+        else if (ac_sym_phase > 0.55f) ac_sym_phase -= 0.14f;
     }
-    ac_bit_acc += diff;
+
     ac_sym_phase += 2400.0f / FS_AUD;
     if (ac_sym_phase >= 1.0f) {
         ac_sym_phase -= 1.0f;
-        int bit = ac_bit_acc > 0.0f ? 1 : 0;
-        ac_bit_acc = 0.0f;
-        if (!ac_in_frame) {
-            ac_shift = ((ac_shift >> 1) | ((uint32_t)bit << 31));
-            uint32_t w = (ac_shift >> 8) & 0xFFFFFFu;
-            uint32_t wi = ((~ac_shift) >> 8) & 0xFFFFFFu;
-            if (w == 0x011616u || wi == 0x011616u || (w & 0xFFFFu) == 0x0116u) {
-                ac_in_frame = 1; ac_inv = (wi == 0x011616u);
-                ac_bit_cnt = 0; ac_byte_idx = 0; ac_cur_byte = 0;
-            }
-        } else {
-            if (ac_inv) bit ^= 1;
-            ac_cur_byte = (uint8_t)((ac_cur_byte >> 1) | (bit << 7));
-            if (++ac_bit_cnt == 8) {
-                uint8_t ch = ac_cur_byte & 0x7F;
-                ac_bit_cnt = 0; ac_cur_byte = 0;
-                if (ch == 0x03 || ch == 0x17 || ch == 0x7F || ac_byte_idx >= (int)sizeof(ac_frame) - 2) {
-                    ac_frame[ac_byte_idx] = 0;
-                    acars_handle_frame(ac_frame, ac_byte_idx);
-                    ac_in_frame = 0;
-                } else if (ch >= 0x20 && ch <= 0x7E) {
-                    ac_frame[ac_byte_idx++] = (char)ch;
-                }
-            }
-        }
+        int tone = sum > 0.0f ? 1 : 0;  /* 1 = 2400 Hz, 0 = 1200 Hz */
+        acars_feed_bit(&ac_d0, tone);
+        int nrzi = (tone == ac_d1.prev_tone) ? 1 : 0;
+        ac_d1.prev_tone = tone;
+        acars_feed_bit(&ac_d1, nrzi);
     }
 }
 
