@@ -13,6 +13,7 @@
 #include "refcal_ui.h"
 #include "wifi_ui.h"
 #include "battery_ui.h"
+#include "bt.h"
 #include "pocsag_wefax.h"
 #include "dig_modes.h"
 #include "img_ws_modes.h"
@@ -269,6 +270,7 @@ static const char *const set_groups[] = {
 #define SET_FUNC 1                      /* "Function": its page (P_FUNC) */
 #define SET_MYST 2                      /* "My Station": its page (P_MYST) */
 #define SET_TIME 8                      /* "Time Set": its page (P_TIME) */
+#define SET_BT   9                      /* "Bluetooth Set": toggle BT on/off */
 #define SET_WLAN 10                     /* "WLAN Set": its page (P_WLAN, wifi_ui.c) */
 #define SET_BATT 13                     /* "Battery": its page (P_BATT, battery_ui.c) */
 
@@ -692,6 +694,11 @@ static void list_open(int i)
         return;
     }
     if (pg.at == P_SET) {
+        if (i == SET_BT) {
+            if (bt.on) { bt_stop(); menu_ui_note("Bluetooth OFF"); }
+            else       { bt_start(); menu_ui_note("Bluetooth ON"); }
+            return;
+        }
         if (i == SET_WLAN || i == SET_BATT) {
             want(i == SET_WLAN ? P_WLAN : P_BATT);
             return;

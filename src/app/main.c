@@ -314,8 +314,7 @@ static void dsp_task(void *arg)
     const struct dsp_image *fpga, *prog;
     int started;
 
-    bt_init();                          /* Bluetooth: its task, at the same time as */
-    bt_start();                         /* the DSP's start (it needs nothing of it) */
+    bt_init();                          /* Bluetooth: off by default to save battery (SET > Bluetooth Set) */
     gps_init();                         /* the GNSS receiver: the same */
     wifi_init();                        /* Wi-Fi: as WIFI.TXT says, once the card is read */
     dsp_files_wait(5000, &fpga, &prog);  /* FPGA.BIN, DSPPROG.BIN if on the card */
