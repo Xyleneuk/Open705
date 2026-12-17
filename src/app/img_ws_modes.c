@@ -13,6 +13,7 @@
 #include "fat.h"
 #include "remote.h"
 #include "menu_ui.h"
+#include "../modes/ft8_engine.h"
 
 #define cosf   m_cosf
 #define sinf   m_sinf
@@ -524,13 +525,13 @@ static lv_obj_t *f8_f1[FT8_ROWS], *f8_f2[FT8_ROWS], *f8_f3[FT8_ROWS], *f8_fv[FT8
 static volatile int f8_open;
 static int f8_submode;                  /* 0:FT8, 1:FT4, 2:JS8Call */
 static int f8_tx_slot;                  /* 0: Slot A (Even 00/30), 1: Slot B (Odd 15/45) */
-static int f8_auto_qso, f8_last_slot = -1;
+static int f8_auto_qso, f8_last_slot = -1, f8_rx_slot = -1;
 static struct ft8_rx_row f8_rows[FT8_ROWS];
-static int f8_row_n;
+static volatile int f8_row_n;
 static char f8_target[12];
 static uint32_t f8_tx_tones[110];
 static float f8_sig_rms;
-static uint32_t f8_tx_cnt;
+static uint32_t f8_tx_cnt, f8_rx_cnt;
 
 static const uint8_t ft8_costas[7] = { 3, 1, 4, 0, 6, 5, 2 };
 static const uint8_t js8_costas[7] = { 0, 6, 2, 3, 5, 4, 1 };
@@ -565,6 +566,17 @@ static void f8_push_row(const char *call, const char *msg, int snr, int hz, int 
     else   { m_strcopy(r->cc, "--", sizeof r->cc); r->fc1 = 0x405060; r->fc2 = 0x607080; r->fc3 = 0x405060; }
 }
 
+static void f8_on_rx(const char *call, const char *msg, int snr, int hz, int is_cq)
+{
+    f8_rx_cnt++;
+    f8_push_row(call, msg, snr, hz, is_cq);
+}
+
+void img_ws_init(void)
+{
+    ft8_engine_start(f8_on_rx);
+}
+
 static void f8_build_and_tx(void)
 {
     if (radio_dig_tx_busy()) return;
@@ -580,38 +592,35 @@ static void f8_build_and_tx(void)
     else
         lv_snprintf(msg, sizeof msg, "%s %s %s", f8_submode == 2 ? "@HB" : "CQ", call, grid);
 
-    uint8_t bits[174]; memset(bits, 0, sizeof bits);
-    int mlen = (int)strlen(msg);
-    for (int i = 0; i < mlen && i < 10; i++)
-        for (int b = 0; b < 8 && i * 8 + b < 77; b++)
-            bits[i * 8 + b] = (uint8_t)((msg[i] >> (7 - b)) & 1);
-    uint16_t c = crc14(bits, 77);
-    for (int b = 0; b < 14; b++) bits[77 + b] = (uint8_t)((c >> (13 - b)) & 1);
-    for (int i = 91; i < 174; i++) bits[i] = (uint8_t)(bits[i - 91] ^ bits[(i * 7) % 91]);
-
     uint32_t base_mhz = 1500000u;
-    static const uint8_t gray8[8] = { 0, 1, 3, 2, 5, 6, 4, 7 };
-    if (f8_submode == 1) {
-        int bi = 0;
-        for (int i = 0; i < 105; i++) {
-            uint8_t sym = 0;
-            if (i == 0 || i == 104) sym = 0;
-            else if (i >= 1 && i <= 4)   sym = ft4_costas[0][i - 1];
-            else if (i >= 34 && i <= 37) sym = ft4_costas[1][i - 34];
-            else if (i >= 67 && i <= 70) sym = ft4_costas[2][i - 67];
-            else if (i >= 100 && i <= 103) sym = ft4_costas[3][i - 100];
-            else { sym = (uint8_t)((bits[bi % 174] << 1) | bits[(bi + 1) % 174]); bi += 2; }
-            f8_tx_tones[i] = base_mhz + (uint32_t)sym * 20833u;
+    uint8_t tones[110];
+    if (f8_submode == 0 || f8_submode == 1) {
+        /* Authentic WSJT-X-compatible 174-bit LDPC encoder via ft8_lib! */
+        int nt = ft8_engine_encode(f8_submode == 1, msg, tones);
+        if (nt > 0) {
+            uint32_t sp = (f8_submode == 1) ? 20833u : 6250u;
+            uint32_t dur = (f8_submode == 1) ? 48000u : 160000u;
+            for (int i = 0; i < nt; i++)
+                f8_tx_tones[i] = base_mhz + (uint32_t)tones[i] * sp;
+            radio_dig_tx_start(f8_tx_tones, nt, dur, 0x3800);
         }
-        radio_dig_tx_start(f8_tx_tones, 105, 48000u, 0x3800);
     } else {
-        const uint8_t *costas = (f8_submode == 2) ? js8_costas : ft8_costas;
+        /* JS8Call Normal: 79 symbols, 8-FSK, 6.250 Hz spacing, 160 ms/sym */
+        uint8_t bits[174]; memset(bits, 0, sizeof bits);
+        int mlen = (int)strlen(msg);
+        for (int i = 0; i < mlen && i < 10; i++)
+            for (int b = 0; b < 8 && i * 8 + b < 77; b++)
+                bits[i * 8 + b] = (uint8_t)((msg[i] >> (7 - b)) & 1);
+        uint16_t c = crc14(bits, 77);
+        for (int b = 0; b < 14; b++) bits[77 + b] = (uint8_t)((c >> (13 - b)) & 1);
+        for (int i = 91; i < 174; i++) bits[i] = (uint8_t)(bits[i - 91] ^ bits[(i * 7) % 91]);
+        static const uint8_t gray8[8] = { 0, 1, 3, 2, 5, 6, 4, 7 };
         int bi = 0;
         for (int i = 0; i < 79; i++) {
             uint8_t sym;
-            if (i < 7) sym = costas[i];
-            else if (i >= 36 && i < 43) sym = costas[i - 36];
-            else if (i >= 72) sym = costas[i - 72];
+            if (i < 7) sym = js8_costas[i];
+            else if (i >= 36 && i < 43) sym = js8_costas[i - 36];
+            else if (i >= 72) sym = js8_costas[i - 72];
             else {
                 int v = (bits[bi % 174] << 2) | (bits[(bi + 1) % 174] << 1) | bits[(bi + 2) % 174];
                 sym = gray8[v & 7]; bi += 3;
@@ -638,7 +647,12 @@ static void f8_tune_band(int band)
     radio_request(hz, RADIO_USB);
 }
 
-static void on_f8_mode(lv_event_t *e) { (void)e; f8_submode = (f8_submode + 1) % 3; }
+static void on_f8_mode(lv_event_t *e)
+{
+    (void)e;
+    f8_submode = (f8_submode + 1) % 3;
+    ft8_engine_set_active(1, f8_submode == 1);
+}
 static void on_f8_slot(lv_event_t *e) { (void)e; f8_tx_slot = !f8_tx_slot; }
 static void on_f8_20m(lv_event_t *e)  { (void)e; f8_tune_band(1); }
 static void on_f8_40m(lv_event_t *e)  { (void)e; f8_tune_band(0); }
@@ -667,6 +681,7 @@ static void on_f8_row(lv_event_t *e)
 void ft8_ui_open(lv_obj_t *parent)
 {
     f8_open = 1; radio_want_audio = 1;
+    ft8_engine_set_active(1, f8_submode == 1);
 
     /* Top Slot A/B + UTC + ADIF count bar */
     f8_slot_lbl = ui_text(parent, &ui_font_semi_12, UI_AMBER, "FT8 | SLOT A | UTC 00:00:00 | LOG:0");
@@ -713,6 +728,7 @@ void ft8_ui_open(lv_obj_t *parent)
 void ft8_ui_close(void)
 {
     f8_open = 0; f8_slot_lbl = f8_slot_bar = NULL;
+    ft8_engine_set_active(0, 0);
     for (int r = 0; r < FT8_ROWS; r++)
         f8_rbox[r] = f8_rlbl[r] = f8_f1[r] = f8_f2[r] = f8_f3[r] = f8_fv[r] = NULL;
 }
@@ -725,6 +741,11 @@ void ft8_ui_update(void)
     int sec = gps.time_ok ? gps.ss : 0;
     int slot = sec / slot_s;
     int in_slot = sec % slot_s;
+
+    if (gps.time_ok && slot != f8_rx_slot) {
+        f8_rx_slot = slot;
+        ft8_engine_trigger_decode();
+    }
 
     if (f8_auto_qso && gps.time_ok && slot != f8_last_slot &&
         (slot & 1) == f8_tx_slot && !radio_dig_tx_busy()) {
@@ -780,6 +801,7 @@ void img_ws_audio(int16_t s)
 {
     if (ss_open) sstv_sample(s);
     if (f8_open) {
+        ft8_engine_sample(s);
         float x = fabsf((float)s * (1.0f / 32768.0f));
         f8_sig_rms = 0.995f * f8_sig_rms + 0.005f * x;
     }

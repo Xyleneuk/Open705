@@ -21,7 +21,7 @@ No personal callsign or local repeaters are hardcoded in this branch:
 - **Docked Digital & Image Apps (`MENU → Page 2`, docked right below the main frequency display):**
   - **ACARS + Live GPS Radar:** 2400 bd AM-MSK decoder, GPS-centered range rings (`50/150/300 km`), country flags, airline lookup, and tap-for-message-history.
   - **APRS (1200 bd VHF / 300 bd HF):** AX.25 RX decoder + live GPS TX Beacon.
-  - **FT8 / FT4 / JS8Call:** Slot A/B selector, UTC progress bar, country-flag decode rows, TX CQ / Auto-QSO, and **automatic ADIF QSO logging** to `\IC-705\QSOLOG.ADI`.
+  - **FT8 / FT4 / JS8Call:** Real **174-bit LDPC multi-signal RX & WSJT-X-compatible TX** powered by MIT-licensed [kgoba/ft8_lib](https://github.com/kgoba/ft8_lib) (NEON FPU KissFFT waterfall + Costas sync + LDPC soft-decision decoder on a dedicated FreeRTOS task), Slot A/B UTC progress bar, country-flag decode rows, TX CQ / Auto-QSO, and **automatic ADIF QSO logging** to `\IC-705\QSOLOG.ADI`.
   - **SSTV RX & TX:** Side-by-side live RX canvas + scrollable TX test card preview, 6 modes (`Robot 36`, `Martin M1/M2`, `Scottie S1/S2`, `PD 120`), and 1900 Hz VIS leader auto-start.
   - **D-STAR Picture / SSDV:** Side-by-side RX/TX preview with `< PREV` / `NEXT >` scrolling over `\IC-705\Picture\`.
   - **CW Auto-Decoder / PSK31 RX & TX / RTTY 50bd 425Hz Weather + WMO SYNOP / NAVTEX:** Slim bottom dock directly underneath the **live Band Scope**, with narrowband-vs-wideband SNR gating on CW and automatic WMO FM-12 SYNOP plain-English weather decoding (`4583 / 7646 / 10100.8 kHz` DWD Pinneberg quick-tune).

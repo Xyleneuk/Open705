@@ -8,6 +8,7 @@
 #include <stdint.h>
 #include "lvgl.h"
 
+void img_ws_init(void);
 void img_ws_audio(int16_t s);
 
 /* SD card hooks (called on remote_task in main.c) */

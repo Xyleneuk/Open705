@@ -452,6 +452,7 @@ int main(void)
     web_set_input(ui_remote_input);
     scope_audio_sample = audio_dispatch;  /* web page + POCSAG/WEFAX audio */
     rds_start();                        /* WFM's RDS (modes/rds.c) */
+    img_ws_init();                      /* FT8 / FT4 LDPC RX/TX task (modes/ft8_engine.c) */
     scope_rds_sample = rds_sample;
     remote_task_start(APP_NAME, info);
     vTaskStartScheduler();
