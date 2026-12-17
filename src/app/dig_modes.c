@@ -711,11 +711,201 @@ void aprs_ui_update(void)
  * ============================================================================ */
 static lv_obj_t *cn_hdr, *cn_txt_lbl, *cn_lock_dot;
 static volatile int cn_open;
-static int cn_mode;                     /* 0: CW, 1: NAVTEX/DSC, 2: PSK31 */
+static int cn_mode;                     /* 0: CW, 1: NAVTEX/DSC, 2: PSK31, 3: RTTY 50bd 425Hz + SYNOP */
+static int rtty_freq_idx;
 static char cn_buf[220];
 static int cn_len;
-
 static void cn_append(char c);
+
+/* RTTY 50 baud, 425 Hz shift (1275 / 1700 Hz) ITA2 Baudot + WMO FM-12 SYNOP parser */
+static float rt_pm, rt_ps, rt_im, rt_qm, rt_is, rt_qs, rt_acc, rt_ph;
+static int rt_state, rt_bit_i, rt_figs;
+static uint8_t rt_byte;
+static char syn_tok[8];
+static int syn_tlen, syn_stage;
+static char syn_stn[8];
+static char syn_summary[140];
+
+static const char baudot_ltrs[32] = {
+    0,'E','\n','A',' ','S','I','U','\r','D','R','J','N','F','C','K',
+    'T','Z','L','W','H','Y','P','Q','O','B','G',0,'M','X','V',0
+};
+static const char baudot_figs[32] = {
+    0,'3','\n','-',' ','\'','8','7','\r','$','4','\'',',','!',':','(',
+    '5','+',')','2','#','6','0','1','9','?','&',0,'.','/',';',0
+};
+
+static const char *synop_wx(int ww)
+{
+    if (ww < 10) return "Clear/Fair";
+    if (ww < 20) return "Mist/Haze";
+    if (ww < 30) return "Recent Precip";
+    if (ww < 40) return "Dust/Blowing";
+    if (ww < 50) return "Fog";
+    if (ww < 60) return "Drizzle";
+    if (ww < 70) return "Rain";
+    if (ww < 80) return "Snow";
+    if (ww < 90) return "Showers";
+    return "Thunderstorm";
+}
+
+static const char *synop_station_name(const char *id)
+{
+    static const struct { const char *id; const char *name; } st[] = {
+        {"03772","Heathrow"},{"03776","Gatwick"},{"03769","Charlwood"},
+        {"03808","Camborne"},{"03334","Manchester"},{"03160","Edinburgh"},
+        {"10147","Hamburg"},{"10384","Berlin"},{"07149","Paris"},
+        {"06240","Amsterdam"},{"06451","Brussels"},{"03953","Valentia"}
+    };
+    for (int i = 0; i < (int)(sizeof st / sizeof st[0]); i++)
+        if (!strcmp(st[i].id, id)) return st[i].name;
+    return "";
+}
+
+static int parse_int_n(const char *s, int n)
+{
+    int v = 0;
+    for (int i = 0; i < n; i++) {
+        if (s[i] < '0' || s[i] > '9') return -1;
+        v = v * 10 + (s[i] - '0');
+    }
+    return v;
+}
+
+static void synop_feed_token(const char *tok)
+{
+    if (!strcmp(tok, "AAXX") || !strcmp(tok, "BBXX")) {
+        syn_stage = 1;
+        syn_stn[0] = 0;
+        return;
+    }
+    if (strlen(tok) != 5) return;
+    int all_dig = 1;
+    for (int i = 0; i < 5; i++)
+        if ((tok[i] < '0' || tok[i] > '9') && tok[i] != '/') all_dig = 0;
+    if (!all_dig) return;
+
+    static int s_cloud, s_wdir, s_wspd, s_temp, s_dew, s_pres, s_wx;
+    if (syn_stage == 1) {
+        syn_stage = 2;                  /* YYGGi header */
+        return;
+    }
+    if (syn_stage == 2 || (!syn_stage && tok[0] >= '0' && tok[0] <= '1')) {
+        m_strcopy(syn_stn, tok, sizeof syn_stn);
+        s_cloud = s_wdir = s_wspd = s_pres = s_wx = -1;
+        s_temp = s_dew = 9999;
+        syn_stage = 3;
+        return;
+    }
+    if (syn_stage == 3) { syn_stage = 4; return; } /* iRiXhVV */
+    if (syn_stage == 4) {
+        /* Nddff: Cloud cover (octas), wind dir (x10 deg), wind speed (kt) */
+        s_cloud = (tok[0] >= '0' && tok[0] <= '9') ? (tok[0] - '0') : -1;
+        s_wdir = parse_int_n(tok + 1, 2);
+        s_wspd = parse_int_n(tok + 3, 2);
+        syn_stage = 5;
+    } else if (syn_stage >= 5) {
+        if (tok[0] == '1') {            /* 1snTTT Air Temp (0.1 C) */
+            int t = parse_int_n(tok + 2, 3);
+            if (t >= 0) s_temp = (tok[1] == '1') ? -t : t;
+        } else if (tok[0] == '2') {     /* 2snTdTdTd Dew Point (0.1 C) */
+            int t = parse_int_n(tok + 2, 3);
+            if (t >= 0) s_dew = (tok[1] == '1') ? -t : t;
+        } else if (tok[0] == '4') {     /* 4PPPP Sea-Level Pressure (0.1 hPa) */
+            int p = parse_int_n(tok + 1, 4);
+            if (p >= 0) s_pres = (p < 5000 ? 10000 + p : p);
+        } else if (tok[0] == '7') {     /* 7wwW1W2 Present Weather */
+            s_wx = parse_int_n(tok + 1, 2);
+        }
+        /* Format clear plain-English weather report line */
+        const char *sname = synop_station_name(syn_stn);
+        char t_s[12] = "--", p_s[16] = "--", w_s[20] = "--";
+        if (s_temp != 9999) {
+            int at = s_temp < 0 ? -s_temp : s_temp;
+            lv_snprintf(t_s, sizeof t_s, "%s%d.%dC", s_temp < 0 ? "-" : "+", at / 10, at % 10);
+        }
+        if (s_pres > 0)
+            lv_snprintf(p_s, sizeof p_s, "%d.%dhPa", s_pres / 10, s_pres % 10);
+        if (s_wdir >= 0 && s_wspd >= 0)
+            lv_snprintf(w_s, sizeof w_s, "%03d*/%dkt", s_wdir * 10, s_wspd);
+        lv_snprintf(syn_summary, sizeof syn_summary, "WX %s%s%s: %s %s W:%s %d/8 %s",
+                    syn_stn, sname[0] ? " " : "", sname,
+                    t_s, p_s, w_s, s_cloud >= 0 ? s_cloud : 0, s_wx >= 0 ? synop_wx(s_wx) : "");
+    }
+}
+
+static void rtty_char(char c)
+{
+    if (!c) return;
+    cn_append(c);
+    if (c == ' ' || c == '\r' || c == '\n') {
+        if (syn_tlen > 0) {
+            syn_tok[syn_tlen] = 0;
+            synop_feed_token(syn_tok);
+            syn_tlen = 0;
+        }
+    } else if (syn_tlen < 7) {
+        syn_tok[syn_tlen++] = c;
+    }
+}
+
+static void rtty_sample(int16_t s)
+{
+    /* 50 baud, 425 Hz shift (Mark 1275 Hz, Space 1700 Hz) */
+    float x = (float)s * (1.0f / 32768.0f);
+    rt_pm += 2.0f * PI_F * 1275.0f / FS_AUD;
+    rt_ps += 2.0f * PI_F * 1700.0f / FS_AUD;
+    if (rt_pm > 2.0f * PI_F) rt_pm -= 2.0f * PI_F;
+    if (rt_ps > 2.0f * PI_F) rt_ps -= 2.0f * PI_F;
+    rt_im = 0.97f * rt_im + 0.03f * x * cosf(rt_pm);
+    rt_qm = 0.97f * rt_qm + 0.03f * x * sinf(rt_pm);
+    rt_is = 0.97f * rt_is + 0.03f * x * cosf(rt_ps);
+    rt_qs = 0.97f * rt_qs + 0.03f * x * sinf(rt_ps);
+    float d = (rt_im * rt_im + rt_qm * rt_qm) - (rt_is * rt_is + rt_qs * rt_qs);
+    int mark = d > 0.0f ? 1 : 0;
+
+    if (rt_state == 0) {
+        if (!mark) {                    /* Start bit (Space) detected */
+            rt_state = 1;
+            rt_ph = 0.5f;               /* Sample at middle of start bit */
+            rt_acc = 0.0f;
+            rt_bit_i = 0;
+            rt_byte = 0;
+        }
+        return;
+    }
+    rt_acc += d;
+    rt_ph += 50.0f / FS_AUD;
+    if (rt_ph >= 1.0f) {
+        rt_ph -= 1.0f;
+        int bit = rt_acc > 0.0f ? 1 : 0;
+        rt_acc = 0.0f;
+        if (rt_state == 1) {
+            rt_state = (!bit) ? 2 : 0;  /* Verify start bit is Space */
+        } else if (rt_state == 2) {
+            rt_byte |= (uint8_t)(bit << rt_bit_i);
+            if (++rt_bit_i == 5) rt_state = 3;
+        } else {
+            if (bit) {                  /* Valid Stop bit (Mark) */
+                if (rt_byte == 0x1F)      rt_figs = 0;
+                else if (rt_byte == 0x1B) rt_figs = 1;
+                else rtty_char(rt_figs ? baudot_figs[rt_byte] : baudot_ltrs[rt_byte]);
+            }
+            rt_state = 0;
+        }
+    }
+}
+
+static void on_cn_rtty_wx(lv_event_t *e)
+{
+    (void)e;
+    static const uint32_t dwd_hz[3] = { 4583000u, 7646000u, 10100800u };
+    cn_mode = 3;
+    cn_len = 0; cn_buf[0] = 0;
+    syn_summary[0] = 0; syn_stage = 0; syn_tlen = 0;
+    radio_request(dwd_hz[rtty_freq_idx], RADIO_USB);
+    rtty_freq_idx = (rtty_freq_idx + 1) % 3;
+}
 
 /* BPSK31 (31.25 bd @ 1500 Hz) coherent differential demodulator + Varicode */
 static float psk_p, psk_i, psk_q, psk_pi, psk_pq, psk_sym_ph;
@@ -929,7 +1119,6 @@ static void navtex_sample(int16_t s)
 
 static void on_cn_cw(lv_event_t *e)   { (void)e; cn_mode = 0; cn_len = 0; cn_buf[0] = 0; }
 static void on_cn_518(lv_event_t *e)  { (void)e; cn_mode = 1; cn_len = 0; cn_buf[0] = 0; radio_request(518000u, RADIO_USB); }
-static void on_cn_dsc(lv_event_t *e)  { (void)e; cn_mode = 1; cn_len = 0; cn_buf[0] = 0; radio_request(2187500u, RADIO_USB); }
 
 void cwnav_ui_open(lv_obj_t *parent)
 {
@@ -950,8 +1139,8 @@ void cwnav_ui_open(lv_obj_t *parent)
     mk_small_btn(parent,   6, 50,  86, 22, "CW AUTO",    on_cn_cw);
     mk_small_btn(parent,  96, 50,  86, 22, "PSK31 20m",  on_cn_psk);
     mk_small_btn(parent, 186, 50,  86, 22, "TX PSK31",   on_cn_psk_tx);
-    mk_small_btn(parent, 276, 50,  96, 22, "NAVTEX 518", on_cn_518);
-    mk_small_btn(parent, 376, 50,  98, 22, "DSC 2187",   on_cn_dsc);
+    mk_small_btn(parent, 276, 50,  98, 22, "RTTY WX",    on_cn_rtty_wx);
+    mk_small_btn(parent, 378, 50,  96, 22, "NAVTEX 518", on_cn_518);
 }
 
 void cwnav_ui_close(void) { cn_open = 0; cn_hdr = cn_txt_lbl = cn_lock_dot = NULL; }
@@ -973,13 +1162,22 @@ void cwnav_ui_update(void)
                     radio_dig_tx_busy() ? "TX PSK31!" : "RX Ready");
         if (cn_lock_dot)
             lv_obj_set_style_bg_color(cn_lock_dot, ui_c(radio_dig_tx_busy() ? 0xFF5A5A : 0x40CEEC), 0);
+    } else if (cn_mode == 3) {
+        lv_snprintf(h, sizeof h, "%lu.%03lu USB | RTTY 50bd 425Hz + SYNOP WX (Tap RTTY WX for DWD)",
+                    (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 1000));
+        if (cn_lock_dot)
+            lv_obj_set_style_bg_color(cn_lock_dot, ui_c(syn_summary[0] ? 0x60DC8C : 0xFFB840), 0);
     } else {
         lv_snprintf(h, sizeof h, "%lu.%03lu MHz | NAVTEX / GMDSS DSC 100bd",
                     (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 1000));
     }
     lv_label_set_text(cn_hdr, h);
-    if (cn_txt_lbl && cn_len > 0)
-        lv_label_set_text(cn_txt_lbl, cn_buf);
+    if (cn_txt_lbl) {
+        if (cn_mode == 3 && syn_summary[0])
+            lv_label_set_text(cn_txt_lbl, syn_summary);
+        else if (cn_len > 0)
+            lv_label_set_text(cn_txt_lbl, cn_buf);
+    }
 }
 
 void dig_modes_audio(int16_t s)
@@ -989,6 +1187,7 @@ void dig_modes_audio(int16_t s)
     if (cn_open) {
         if (cn_mode == 1)      navtex_sample(s);
         else if (cn_mode == 2) psk_sample(s);
+        else if (cn_mode == 3) rtty_sample(s);
         else                   cw_sample(s);
     }
 }
