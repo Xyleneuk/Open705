@@ -298,6 +298,82 @@ static float parse_coord(const char *p, int deg_digits)
     return 999.0f;
 }
 
+static const char *lookup_acars_label(const char *lbl)
+{
+    static const struct { const char *l; const char *d; } t[] = {
+        {"SQ","Ground Squitter"},{"Q0","Link Test"},{"_d","ACK"},
+        {"SA","Media Advisory"},{"H1","Flight/Pos Data"},{"H2","Meteorology"},
+        {"QA","OUT of Gate"},{"QB","OFF Runway"},{"QC","ON Runway"},
+        {"QD","IN at Gate"},{"QE","OUT Fuel"},{"QF","OFF Fuel"},
+        {"QG","Return to Gate"},{"QH","OUT Report"},{"QK","Landing Report"},
+        {"QL","Arrival Report"},{"QM","Arrival Info"},{"QP","OUT/Fuel"},
+        {"QQ","OFF Report"},{"QR","ON Report"},{"QS","IN Report"},
+        {"B6","ATC/CPDLC"},{"B9","ATIS Request"},{"BA","ATC Clearance"},
+        {"5U","Weather Req"},{"5Z","Airline Dispatch"},{"80","Crew/Dispatch"},
+        {"81","Crew/Dispatch"},{"83","Position/Wx"},{"10","Dispatch Msg"},
+        {"15","General Msg"},{"16","Weather/Wx"},{"20","Crew/Ops"},
+        {"44","Position/Wx"},{"4J","Position/ETA"}
+    };
+    for (int i = 0; i < (int)(sizeof t / sizeof t[0]); i++)
+        if (lbl[0] == t[i].l[0] && lbl[1] == t[i].l[1]) return t[i].d;
+    return "Msg";
+}
+
+static void acars_human_summary(const char *buf, int len, char *out, int out_sz)
+{
+    char lbl[3] = { len > 9 ? buf[9] : '?', len > 10 ? buf[10] : '?', 0 };
+    const char *desc = lookup_acars_label(lbl);
+    const char *pay = (len > 12) ? (buf + 12) : "";
+    while (*pay == ' ') pay++;
+
+    if (lbl[0] == 'S' && lbl[1] == 'Q') {
+        /* Ground squitter e.g. 02XSLHREGLL05128N00027WV136975/ */
+        char iata[4] = "GND", icao[5] = "----";
+        if (len >= 24) {
+            iata[0] = buf[17]; iata[1] = buf[18]; iata[2] = buf[19]; iata[3] = 0;
+            icao[0] = buf[20]; icao[1] = buf[21]; icao[2] = buf[22]; icao[3] = buf[23]; icao[4] = 0;
+        }
+        /* Find V136975 VDL2 frequency if present */
+        char vdl[12] = "";
+        for (int i = 20; i + 6 < len; i++) {
+            if (buf[i] == 'V' && buf[i + 1] == '1' && buf[i + 2] >= '0' && buf[i + 2] <= '9') {
+                lv_snprintf(vdl, sizeof vdl, " VDL2 %.3s.%.3s", buf + i + 1, buf + i + 4);
+                break;
+            }
+        }
+        lv_snprintf(out, out_sz, "Airport %s (%s)%s", iata, icao, vdl);
+        return;
+    }
+    if (lbl[0] == '_' && lbl[1] == 'd') {
+        lv_snprintf(out, out_sz, "ACK (Message Confirmed)");
+        return;
+    }
+    if (lbl[0] == 'Q' && lbl[1] == '0') {
+        lv_snprintf(out, out_sz, "Link Test / Radio Ping");
+        return;
+    }
+    if (lbl[0] == 'S' && lbl[1] == 'A') {
+        char med = pay[0] ? pay[0] : '?';
+        const char *m = (med == 'V') ? "VHF" : (med == '2') ? "VDL2" : (med == 'S') ? "SATCOM" : (med == 'H') ? "HF" : "Link";
+        lv_snprintf(out, out_sz, "Media: %s (%.*s)", m, 16, pay);
+        return;
+    }
+    /* Look for flight level FLxxx or /ALT in payload */
+    char extra[24] = "";
+    for (int i = 0; pay[i] && i < 60; i++) {
+        if (pay[i] == 'F' && pay[i + 1] == 'L' &&
+            pay[i + 2] >= '0' && pay[i + 2] <= '9' &&
+            pay[i + 3] >= '0' && pay[i + 3] <= '9') {
+            lv_snprintf(extra, sizeof extra, " FL%.3s", pay + i + 2);
+            break;
+        }
+    }
+    if (pay[0])
+        lv_snprintf(out, out_sz, "%s%s: %.24s", desc, extra, pay);
+    else
+        lv_snprintf(out, out_sz, "%s [%s]", desc, lbl);
+}
+
 static void acars_handle_frame(const char *buf, int len)
 {
     if (len < 12) return;
@@ -392,7 +468,7 @@ static void acars_handle_frame(const char *buf, int len)
     ac_msg_cnt++;
     ac_list[slot].seen = ac_msg_cnt;
 
-    /* Append message into this aircraft's personal history */
+    /* Append human-readable message into this aircraft's personal history */
     int hi = ac_list[slot].hist_n;
     if (hi >= ACARS_HIST_N) {
         memmove(ac_list[slot].hist[0], ac_list[slot].hist[1], sizeof(ac_list[slot].hist[0]) * (ACARS_HIST_N - 1));
@@ -400,8 +476,10 @@ static void acars_handle_frame(const char *buf, int len)
     } else {
         ac_list[slot].hist_n++;
     }
+    char hsum[42];
+    acars_human_summary(buf, len, hsum, sizeof hsum);
     lv_snprintf(ac_list[slot].hist[hi], sizeof ac_list[slot].hist[0],
-                "%02d:%02d %.*s", gps.hh, gps.mm, len - 8 > 36 ? 36 : len - 8, buf + 8);
+                "%02d:%02d %s", gps.hh, gps.mm, hsum);
 }
 
 static void acars_sample(int16_t s)
@@ -651,11 +729,11 @@ void acars_ui_update(void)
             if (a->valid_pos) {
                 float dk, brg;
                 dist_bearing_km(lat, lon, a->lat, a->lon, &dk, &brg);
-                lv_snprintf(txt, sizeof txt, "%s %s %s %dkm %03d*\n%s: %.22s",
-                            a->cc, a->reg, a->flt, (int)dk, (int)brg, a->airline, last_m);
+                lv_snprintf(txt, sizeof txt, "%s %s %s %dkm %03d*\n%.34s",
+                            a->cc, a->reg, a->flt, (int)dk, (int)brg, last_m);
             } else {
-                lv_snprintf(txt, sizeof txt, "%s %s %s (%d)\n%s: %.22s",
-                            a->cc, a->reg, a->flt, a->hist_n, a->airline, last_m);
+                lv_snprintf(txt, sizeof txt, "%s %s %s (%s)\n%.34s",
+                            a->cc, a->reg, a->flt, a->airline, last_m);
             }
             lv_label_set_text(ac_row_lbl[r], txt);
         } else {
