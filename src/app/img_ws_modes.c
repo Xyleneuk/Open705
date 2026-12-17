@@ -520,7 +520,7 @@ const char *qso_log_get_adif(uint32_t *out_len)
 
 static lv_obj_t *f8_slot_lbl, *f8_slot_bar;
 static lv_obj_t *f8_rbox[FT8_ROWS], *f8_rlbl[FT8_ROWS];
-static lv_obj_t *f8_f1[FT8_ROWS], *f8_f2[FT8_ROWS], *f8_f3[FT8_ROWS];
+static lv_obj_t *f8_f1[FT8_ROWS], *f8_f2[FT8_ROWS], *f8_f3[FT8_ROWS], *f8_fv[FT8_ROWS];
 static volatile int f8_open;
 static int f8_submode;                  /* 0:FT8, 1:FT4, 2:JS8Call */
 static int f8_tx_slot;                  /* 0: Slot A (Even 00/30), 1: Slot B (Odd 15/45) */
@@ -688,12 +688,15 @@ void ft8_ui_open(lv_obj_t *parent)
         f8_f1[r] = ui_box(f8_rbox[r], 4,  3, 15, 5);
         f8_f2[r] = ui_box(f8_rbox[r], 4,  8, 15, 5);
         f8_f3[r] = ui_box(f8_rbox[r], 4, 13, 15, 5);
-        lv_obj_set_style_bg_opa(f8_f1[r], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_opa(f8_f2[r], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_opa(f8_f3[r], LV_OPA_COVER, 0);
+        f8_fv[r] = ui_box(f8_rbox[r], 10, 3,  3, 15);
+        lv_obj_set_style_bg_opa(f8_f1[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(f8_f2[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(f8_f3[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(f8_fv[r], LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(f8_f1[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(f8_f2[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(f8_f3[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(f8_fv[r], LV_OBJ_FLAG_CLICKABLE);
 
         f8_rlbl[r] = ui_text(f8_rbox[r], &ui_font_semi_12, UI_FG, r == 0 ? "Listening on UTC slot..." : "");
         lv_obj_set_pos(f8_rlbl[r], 24, 3);
@@ -711,7 +714,7 @@ void ft8_ui_close(void)
 {
     f8_open = 0; f8_slot_lbl = f8_slot_bar = NULL;
     for (int r = 0; r < FT8_ROWS; r++)
-        f8_rbox[r] = f8_rlbl[r] = f8_f1[r] = f8_f2[r] = f8_f3[r] = NULL;
+        f8_rbox[r] = f8_rlbl[r] = f8_f1[r] = f8_f2[r] = f8_f3[r] = f8_fv[r] = NULL;
 }
 
 void ft8_ui_update(void)
@@ -744,14 +747,31 @@ void ft8_ui_update(void)
     for (int r = 0; r < FT8_ROWS; r++) {
         if (r < f8_row_n) {
             const struct ft8_rx_row *x = &f8_rows[r];
-            lv_obj_set_style_bg_color(f8_f1[r], ui_c(x->fc1), 0);
-            lv_obj_set_style_bg_color(f8_f2[r], ui_c(x->fc2), 0);
-            lv_obj_set_style_bg_color(f8_f3[r], ui_c(x->fc3), 0);
+            lv_obj_set_style_bg_opa(f8_f1[r], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_opa(f8_f2[r], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_opa(f8_f3[r], LV_OPA_COVER, 0);
+            if (!strcmp(x->cc, "UK")) {
+                lv_obj_set_style_bg_color(f8_f1[r], ui_c(0xFFFFFF), 0);
+                lv_obj_set_style_bg_color(f8_f2[r], ui_c(0xCE1124), 0);
+                lv_obj_set_style_bg_color(f8_f3[r], ui_c(0xFFFFFF), 0);
+                lv_obj_set_style_bg_color(f8_fv[r], ui_c(0xCE1124), 0);
+                lv_obj_set_style_bg_opa(f8_fv[r], LV_OPA_COVER, 0);
+            } else {
+                lv_obj_set_style_bg_color(f8_f1[r], ui_c(x->fc1), 0);
+                lv_obj_set_style_bg_color(f8_f2[r], ui_c(x->fc2), 0);
+                lv_obj_set_style_bg_color(f8_f3[r], ui_c(x->fc3), 0);
+                lv_obj_set_style_bg_opa(f8_fv[r], LV_OPA_TRANSP, 0);
+            }
             char line[64];
             lv_snprintf(line, sizeof line, "%s %+03d %4dHz [%s] %s",
                         x->utc, x->snr, x->hz, x->cc, x->msg);
             lv_label_set_text(f8_rlbl[r], line);
             lv_obj_set_style_text_color(f8_rlbl[r], ui_c(x->is_cq ? 0x60DC8C : 0xECF0F5), 0);
+        } else {
+            lv_obj_set_style_bg_opa(f8_f1[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(f8_f2[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(f8_f3[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(f8_fv[r], LV_OPA_TRANSP, 0);
         }
     }
 }

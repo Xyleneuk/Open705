@@ -175,6 +175,7 @@ static uint16_t radar_buf[RADAR_W * RADAR_H];
 static lv_obj_t *ac_canvas, *ac_hdr, *ac_rng_lbl;
 static lv_obj_t *ac_row_box[ACARS_VIS_ROWS], *ac_row_lbl[ACARS_VIS_ROWS];
 static lv_obj_t *ac_flag_s1[ACARS_VIS_ROWS], *ac_flag_s2[ACARS_VIS_ROWS], *ac_flag_s3[ACARS_VIS_ROWS];
+static lv_obj_t *ac_flag_v[ACARS_VIS_ROWS]; /* vertical cross bar for UK/England/Swiss/Nordic/Airport */
 static lv_obj_t *ac_hist_panel, *ac_hist_title, *ac_hist_body;
 static volatile int ac_open;
 static int ac_range_km = 150;
@@ -562,12 +563,15 @@ void acars_ui_open(lv_obj_t *parent)
         ac_flag_s1[r] = ui_box(ac_row_box[r], 5,  5, 18, 7);
         ac_flag_s2[r] = ui_box(ac_row_box[r], 5, 12, 18, 7);
         ac_flag_s3[r] = ui_box(ac_row_box[r], 5, 19, 18, 7);
+        ac_flag_v[r]  = ui_box(ac_row_box[r], 12, 5,  4, 21);
         lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(ac_flag_v[r],  LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(ac_flag_s1[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(ac_flag_s2[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(ac_flag_s3[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(ac_flag_v[r],  LV_OBJ_FLAG_CLICKABLE);
 
         ac_row_lbl[r] = ui_text(ac_row_box[r], &ui_font_semi_12, UI_FG, r == 0 ? "Listening 2400bd MSK (tap plane for msgs)" : "");
         lv_obj_set_pos(ac_row_lbl[r], 28, 2);
@@ -595,7 +599,7 @@ void acars_ui_close(void)
     ac_open = 0;
     ac_canvas = ac_hdr = ac_rng_lbl = ac_hist_panel = ac_hist_title = ac_hist_body = NULL;
     for (int r = 0; r < ACARS_VIS_ROWS; r++)
-        ac_row_box[r] = ac_row_lbl[r] = ac_flag_s1[r] = ac_flag_s2[r] = ac_flag_s3[r] = NULL;
+        ac_row_box[r] = ac_row_lbl[r] = ac_flag_s1[r] = ac_flag_s2[r] = ac_flag_s3[r] = ac_flag_v[r] = NULL;
 }
 
 void acars_ui_update(void)
@@ -617,12 +621,30 @@ void acars_ui_update(void)
         int idx = ac_count - 1 - r;
         if (idx >= 0 && idx < ac_count) {
             const struct acars_ac *a = &ac_list[idx];
+            int is_gnd = (strlen(a->reg) >= 4 && !memcmp(a->reg + strlen(a->reg) - 4, "-GND", 4));
             lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_COVER, 0);
             lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_COVER, 0);
             lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_COVER, 0);
-            lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(a->fc1), 0);
-            lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(a->fc2), 0);
-            lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(a->fc3), 0);
+            if (is_gnd) {
+                /* Airport Ground Station badge: aviation navy + amber tower/runway cross */
+                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0x0B2D5C), 0);
+                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(0xFFB840), 0);
+                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0x0B2D5C), 0);
+                lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xFFB840), 0);
+                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_COVER, 0);
+            } else if (!strcmp(a->cc, "UK")) {
+                /* England St George's Cross: crisp white field + red cross */
+                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0xFFFFFF), 0);
+                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(0xCE1124), 0);
+                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0xFFFFFF), 0);
+                lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xCE1124), 0);
+                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_COVER, 0);
+            } else {
+                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(a->fc1), 0);
+                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(a->fc2), 0);
+                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(a->fc3), 0);
+                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_TRANSP, 0);
+            }
             const char *last_m = a->hist_n > 0 ? a->hist[a->hist_n - 1] : "";
             if (strlen(last_m) > 6) last_m += 6; /* skip HH:MM prefix for snippet */
             char txt[84];
@@ -640,6 +662,7 @@ void acars_ui_update(void)
             lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(ac_flag_v[r],  LV_OPA_TRANSP, 0);
             if (ac_count > 0) lv_label_set_text(ac_row_lbl[r], "");
         }
     }
