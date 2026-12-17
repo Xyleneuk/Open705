@@ -29,6 +29,23 @@ static struct lp lp_i, lp_q, lp_a;
 static float pa, pb;            /* y[n-1] */
 static float d, x1, h;          /* de-emphasis, DC blocker */
 static float pwr;
+static struct nco tsql_nco;
+static int tsql_on, tsql_open;
+static float tsql_i, tsql_q, tsql_env, tsql_wide;
+
+void nfm_tsql(int w)
+{
+  int dhz = w & 0xFFFF;
+  if ((w & 0x10000) && dhz > 0) {
+    nco_set(&tsql_nco, (float)dhz * 0.1f);
+    tsql_on = 1;
+    tsql_open = 0;
+    tsql_i = tsql_q = tsql_env = tsql_wide = 0.0f;
+  } else {
+    tsql_on = 0;
+    tsql_open = 0;
+  }
+}
 
 static void nfm_reset(const struct rx_setup *s)
 {
@@ -53,9 +70,28 @@ static float nfm_frame(const struct rx_frame *f)
   pa = a;
   pb = b;
   v = lp_run(&lp_a, v);
+  if (tsql_on) {
+    float tp, ratio;
+    nco_step(&tsql_nco);
+    tsql_i = 0.9990f * tsql_i + 0.0010f * v * tsql_nco.c;
+    tsql_q = 0.9990f * tsql_q + 0.0010f * v * tsql_nco.s;
+    tp = 4.0f * (tsql_i * tsql_i + tsql_q * tsql_q);
+    tsql_env = 0.995f * tsql_env + 0.005f * tp;
+    tsql_wide = 0.995f * tsql_wide + 0.005f * (v * v);
+    ratio = tsql_env / (tsql_wide + 0.002f);
+    if (tsql_open) {
+      if (ratio < 0.040f || tsql_env < 0.0014f)
+        tsql_open = 0;
+    } else {
+      if (ratio > 0.085f && tsql_env > 0.0030f)
+        tsql_open = 1;
+    }
+  }
   d += K_DEEMPH * (v - d);
   h = d - x1 + K_DC * h;
   x1 = d;
+  if (tsql_on && !tsql_open)
+    return 0.0f;
   return h * K_GAIN;
 }
 

@@ -13,6 +13,10 @@
 #include "refcal_ui.h"
 #include "wifi_ui.h"
 #include "battery_ui.h"
+#include "pocsag_wefax.h"
+#include "dig_modes.h"
+#include "img_ws_modes.h"
+#include "mem_ui.h"
 #include "keys.h"
 #include "menu_ui.h"
 #include "entry.h"
@@ -232,7 +236,8 @@ static void on_icon_draw(lv_event_t *e)
 
 /* ------------------------------------------------------------ what the pages hold */
 
-enum act { A_NONE, A_SCOPE, A_SET, A_HISTORY, A_GPS, A_MYST };
+enum act { A_NONE, A_SCOPE, A_SET, A_HISTORY, A_GPS, A_MYST, A_WEFAX, A_POCSAG, A_MEMORY,
+           A_ACARS, A_APRS, A_CWNAV, A_SSTV, A_PIC, A_FT8 };
 
 struct tile_def {
     const char *name;
@@ -242,13 +247,13 @@ struct tile_def {
 
 static const struct tile_def menu_tiles[2][10] = {
     { { "SCOPE", I_SCOPE, A_SCOPE }, { "AUDIO", I_AUDIO, A_NONE }, { "VOICE", I_VOICE, A_NONE },
-      { "METER", I_METER, A_NONE }, { "SWR", I_SWR, A_NONE }, { "MEMORY", I_MEMORY, A_NONE },
+      { "METER", I_METER, A_NONE }, { "SWR", I_SWR, A_NONE }, { "MEMORY", I_MEMORY, A_MEMORY },
       { "SCAN", I_SCAN, A_NONE }, { "MPAD", I_MPAD, A_NONE }, { "RECORD", I_RECORD, A_NONE },
       { "SET", I_SET, A_SET } },
-    { { "DV MEMORY", I_DVMEM, A_NONE }, { "CS", I_CS, A_MYST }, { "CD", I_CD, A_HISTORY },
-      { "DV A-RPLY", I_REPLY, A_NONE }, { "DV GW", I_GW, A_NONE }, { "PICTURE", I_PICTURE, A_NONE },
-      { "GPS", I_GPS, A_GPS }, { "DTMF", I_DTMF, A_NONE }, { "PRESET", I_PRESET, A_NONE },
-      { "SET", I_SET, A_SET } },
+    { { "ACARS", I_SCAN, A_ACARS }, { "APRS", I_GPS, A_APRS }, { "FT8/JS8", I_SCOPE, A_FT8 },
+      { "SSTV", I_PICTURE, A_SSTV }, { "PICTURE", I_DVMEM, A_PIC }, { "WEFAX", I_PICTURE, A_WEFAX },
+      { "POCSAG", I_DTMF, A_POCSAG }, { "CW/NAV", I_AUDIO, A_CWNAV }, { "GPS", I_GPS, A_GPS },
+      { "MY STN", I_CS, A_MYST } },
 };
 
 /* stock's SET groups, in its order; of their settings only Function's
@@ -273,7 +278,7 @@ enum { Q_HISTORY, Q_CALL, Q_N };
 /* ------------------------------------------------------------ the pages */
 
 enum page { P_NONE, P_MENU1, P_MENU2, P_SET, P_QUICK, P_GPS, P_TIME, P_FUNC, P_REF, P_WLAN, P_BATT,
-            P_MYST };
+            P_MYST, P_WEFAX, P_POCSAG, P_MEMORY, P_ACARS, P_APRS, P_CWNAV, P_SSTV, P_PIC, P_FT8 };
 /* the pages that are lists */
 #define IS_LIST(p) ((p) == P_SET || (p) == P_QUICK || (p) == P_TIME || (p) == P_FUNC || (p) == P_MYST)
 #define ROWS 4
@@ -325,6 +330,15 @@ static void act(enum act a, const char *name)
     case A_HISTORY: close_all(); call_ui_history_open(); break;
     case A_GPS: want(P_GPS); break;
     case A_MYST: pg.sel = pg.top = 0; want(P_MYST); break;
+    case A_WEFAX: want(P_WEFAX); break;
+    case A_POCSAG: want(P_POCSAG); break;
+    case A_MEMORY: want(P_MEMORY); break;
+    case A_ACARS: want(P_ACARS); break;
+    case A_APRS: want(P_APRS); break;
+    case A_CWNAV: want(P_CWNAV); break;
+    case A_SSTV: want(P_SSTV); break;
+    case A_PIC: want(P_PIC); break;
+    case A_FT8: want(P_FT8); break;
     default:
         lv_snprintf(t, sizeof t, "%s: not yet", name);
         menu_ui_note(t);
@@ -398,6 +412,66 @@ static void build_gps(void)
 {
     pg.root = frame(0, "GPS");
     gps_ui_build(pg.root, BAR_H, gps_exit);
+}
+
+static void build_wefax(void)
+{
+    pg.root = frame(0, "HF WEFAX (120 LPM)");
+    wefax_ui_open(pg.root);
+}
+
+static void build_pocsag(void)
+{
+    pg.root = frame(0, "POCSAG (DAPNET)");
+    pocsag_ui_open(pg.root);
+}
+
+/* docked frame directly under the main screen's giant 60px frequency display (y=106, h=166) */
+static lv_obj_t *frame_docked(const char *title)
+{
+    lv_obj_t *root = ui_box(lv_layer_top(), 0, 106, LV_HOR_RES, LV_VER_RES - 106), *bar, *l;
+
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(root, ui_c(UI_BG0), 0);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_border_side(root, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(root, 2, 0);
+    lv_obj_set_style_border_color(root, ui_c(UI_CYAN), 0);
+    bar = ui_box(root, 0, 0, LV_HOR_RES, 18);
+    ui_panel_style(bar, 0, UI_PANEL, UI_PANEL_HI, UI_EDGE);
+    l = ui_text(bar, &ui_font_semi_12, UI_FG, title);
+    lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
+    pg.page_no = ui_text(bar, &ui_font_semi_12, UI_AMBER, "EXIT: Menu");
+    lv_obj_align(pg.page_no, LV_ALIGN_RIGHT_MID, -8, 0);
+    return root;
+}
+
+/* slim bottom dock under the live Band Scope (y=198, h=74) for CW/NAVTEX */
+static lv_obj_t *frame_slim(const char *title)
+{
+    lv_obj_t *root = ui_box(lv_layer_top(), 0, 198, LV_HOR_RES, LV_VER_RES - 198);
+
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(root, ui_c(UI_BG0), 0);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_border_side(root, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(root, 2, 0);
+    lv_obj_set_style_border_color(root, ui_c(UI_CYAN), 0);
+    (void)title;
+    return root;
+}
+
+static void build_acars(void)  { pg.root = frame_docked("ACARS + GPS RADAR");     acars_ui_open(pg.root); }
+static void build_aprs(void)   { pg.root = frame_docked("APRS RX + GPS BEACON");  aprs_ui_open(pg.root); }
+static void build_cwnav(void)  { pg.root = frame_slim("CW AUTO / NAVTEX / DSC");  cwnav_ui_open(pg.root); }
+static void build_sstv(void)   { pg.root = frame_docked("SSTV RX & TX");          sstv_ui_open(pg.root); }
+static void build_pic(void)    { pg.root = frame_docked("D-STAR PICTURE / SSDV"); pic_ui_open(pg.root); }
+static void build_ft8(void)    { pg.root = frame_docked("FT8 / FT4 / JS8CALL");   ft8_ui_open(pg.root); }
+
+static void build_memory(void)
+{
+    pg.root = frame(0, "MEMORY CHANNELS");
+    mem_ui_open(pg.root);
 }
 
 /* the REF ADJUST page's return: back to FUNCTION */
@@ -811,6 +885,9 @@ int menu_ui_input(const struct input_event *e)
         return 1;
     }
     if (e->type == INPUT_DIAL && e->id == DIAL_MAIN) {
+        if (pg.at == P_WEFAX || pg.at == P_POCSAG || pg.at == P_ACARS || pg.at == P_APRS ||
+            pg.at == P_CWNAV || pg.at == P_SSTV || pg.at == P_PIC || pg.at == P_FT8)
+            return 0;                   /* let main screen tune live while decoding! */
         static int counts;              /* a step a detent (4 counts) */
 
         counts += e->value;
@@ -821,12 +898,16 @@ int menu_ui_input(const struct input_event *e)
                 offset_move(counts / 4);
             else if (pg.at == P_REF)
                 refcal_ui_dial(counts / 4);
+            else if (pg.at == P_MEMORY)
+                mem_ui_dial(counts / 4);
             else if (pg.at != P_GPS && pg.at != P_WLAN && pg.at != P_BATT)
                 list_move(counts / 4);
         }
         counts %= 4;
         return 1;
     }
+    if (e->type == INPUT_DIAL && e->id == DIAL_AF)
+        return 0;                       /* always let AF volume knob adjust volume */
     if (e->type == INPUT_DIAL)
         return 1;                       /* the other knobs: nothing under a page */
     if (e->type != INPUT_KEY)
@@ -844,9 +925,10 @@ int menu_ui_input(const struct input_event *e)
         else if (pg.at == P_WLAN) {
             if (!wifi_ui_back())        /* the list or the keyboard first */
                 want(P_SET);
-        } else if (pg.at == P_GPS)
+        } else if (pg.at == P_GPS || pg.at == P_WEFAX || pg.at == P_POCSAG || pg.at == P_ACARS ||
+                   pg.at == P_APRS || pg.at == P_CWNAV || pg.at == P_SSTV || pg.at == P_PIC || pg.at == P_FT8)
             want(P_MENU2);
-        else if (pg.at == P_SET)
+        else if (pg.at == P_SET || pg.at == P_MEMORY)
             want(P_MENU1);
         else
             close_all();
@@ -861,7 +943,9 @@ int menu_ui_input(const struct input_event *e)
         menu_ui_quick();
         return 1;
     case KEY_MULTI_PUSH:                /* MULTI pushed: the choice opens, as a second touch */
-        if (IS_LIST(pg.at) && pg.sel < pg.n)
+        if (pg.at == P_MEMORY)
+            mem_ui_select();
+        else if (IS_LIST(pg.at) && pg.sel < pg.n)
             list_open(pg.sel);
         return 1;
     default:
@@ -887,6 +971,24 @@ void menu_ui_update(int dv)
             wifi_ui_closed();
         if (pg.at == P_BATT)
             battery_ui_closed();
+        if (pg.at == P_WEFAX)
+            wefax_ui_close();
+        if (pg.at == P_POCSAG)
+            pocsag_ui_close();
+        if (pg.at == P_ACARS)
+            acars_ui_close();
+        if (pg.at == P_APRS)
+            aprs_ui_close();
+        if (pg.at == P_CWNAV)
+            cwnav_ui_close();
+        if (pg.at == P_SSTV)
+            sstv_ui_close();
+        if (pg.at == P_PIC)
+            pic_ui_close();
+        if (pg.at == P_FT8)
+            ft8_ui_close();
+        if (pg.at == P_MEMORY)
+            mem_ui_close();
         pg.root = 0;
         pg.at = P_NONE;
         pg.edit = 0;
@@ -904,6 +1006,24 @@ void menu_ui_update(int dv)
                 build_wlan();
             else if (pg.at == P_BATT)
                 build_batt();
+            else if (pg.at == P_WEFAX)
+                build_wefax();
+            else if (pg.at == P_POCSAG)
+                build_pocsag();
+            else if (pg.at == P_ACARS)
+                build_acars();
+            else if (pg.at == P_APRS)
+                build_aprs();
+            else if (pg.at == P_CWNAV)
+                build_cwnav();
+            else if (pg.at == P_SSTV)
+                build_sstv();
+            else if (pg.at == P_PIC)
+                build_pic();
+            else if (pg.at == P_FT8)
+                build_ft8();
+            else if (pg.at == P_MEMORY)
+                build_memory();
             else
                 build_list(pg.at);
         }
@@ -920,4 +1040,20 @@ void menu_ui_update(int dv)
         wifi_ui_update();
     if (pg.at == P_BATT)
         battery_ui_update();
+    if (pg.at == P_WEFAX)
+        wefax_ui_update();
+    if (pg.at == P_POCSAG)
+        pocsag_ui_update();
+    if (pg.at == P_ACARS)
+        acars_ui_update();
+    if (pg.at == P_APRS)
+        aprs_ui_update();
+    if (pg.at == P_CWNAV)
+        cwnav_ui_update();
+    if (pg.at == P_SSTV)
+        sstv_ui_update();
+    if (pg.at == P_PIC)
+        pic_ui_update();
+    if (pg.at == P_FT8)
+        ft8_ui_update();
 }

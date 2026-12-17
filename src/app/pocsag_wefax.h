@@ -1,0 +1,20 @@
+/* POCSAG (DAPNET) and HF WEFAX (120 LPM) decoders + LVGL UI pages for Open705 */
+#ifndef POCSAG_WEFAX_H
+#define POCSAG_WEFAX_H
+
+#include "lvgl.h"
+
+/* Audio hook called at 16 kHz from scope_rx.c's scope_audio_sample. */
+void pocsag_wefax_audio(int16_t s);
+
+/* Open/close/update the POCSAG pager page (parent = menu_ui root). */
+void pocsag_ui_open(lv_obj_t *parent);
+void pocsag_ui_close(void);
+void pocsag_ui_update(void);
+
+/* Open/close/update the HF WEFAX chart page (parent = menu_ui root). */
+void wefax_ui_open(lv_obj_t *parent);
+void wefax_ui_close(void);
+void wefax_ui_update(void);
+
+#endif

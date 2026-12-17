@@ -1794,6 +1794,47 @@ static void tx_bias_of(int band, uint8_t *f, uint8_t *d)
         *d = (uint8_t)radio_tx_didv;
 }
 volatile int radio_want_tx = -1;        /* seconds to transmit, 0 stop; -1 nothing asked */
+volatile int32_t radio_tx_offset_hz;    /* signed TX offset in Hz (0 = simplex) */
+volatile int radio_tx_ctcss_dhz;        /* FM TX CTCSS in 0.1 Hz (0 = off) */
+volatile int radio_tx_tsql;             /* 0: TONE, 1: TSQL */
+volatile int radio_want_ctcss_apply;    /* 1: push 0x71 on next poll */
+
+/* Phase-continuous digital tone TX sequencer (runs inside radio_poll) */
+static struct {
+    const uint32_t *tones;
+    int n_tones;
+    int idx;
+    uint32_t sym_us;
+    uint16_t level;
+    volatile int req;
+    volatile int active;
+    volatile int abort;
+    uint32_t next_tick;
+} dig_tx;
+
+int radio_dig_tx_start(const uint32_t *tones_mhz, int n_tones, uint32_t sym_us, uint16_t level)
+{
+    if (!tones_mhz || n_tones <= 0 || sym_us == 0 || dig_tx.active || dig_tx.req)
+        return -1;
+    dig_tx.tones = tones_mhz;
+    dig_tx.n_tones = n_tones;
+    dig_tx.sym_us = sym_us;
+    dig_tx.level = level ? level : 0x4000;
+    dig_tx.abort = 0;
+    __asm__ volatile("dmb" ::: "memory");
+    dig_tx.req = 1;
+    return 0;
+}
+
+void radio_dig_tx_abort(void)
+{
+    dig_tx.abort = 1;
+}
+
+int radio_dig_tx_busy(void)
+{
+    return dig_tx.active || dig_tx.req;
+}
 volatile int radio_tx_hold, radio_tx_end;       /* radio.h: a digital mode's terminator */
 #define TX_TAIL_MAX_MS 800              /* its time at most (P25: up to two LDUs, 360 ms, and a TDU) */
 volatile int radio_want_dsp_flash;      /* 1: boot the SHARC from its flash (stock's program) */
@@ -1867,6 +1908,10 @@ static void tx_on(void)
     }
     if (fm || dsp_from_sd)
         mic_word();
+    {
+        int ctcss = radio_tx_ctcss_dhz;
+        cmd(0x71000000u | (radio_tx_tsql ? 0x10000u : 0u) | (uint32_t)(fm && ctcss > 0 ? (ctcss & 0xFFFF) : 0));
+    }
     radio_tx.drive = tx_drive_of(band, radio_tx_power);
     rf_dac(RF_DAC1, 0, radio_tx.drive);
     for (uint32_t t0 = ticks(); sub_tx_sent != 1 && ticks() - t0 < 100 * TICKS_PER_MS;)
@@ -2120,6 +2165,8 @@ static int tx_poll(void)
         if (dsp_reload(0) == DSP_OK)
             radio_restart(radio.hz, radio.mode);
     }
+    static uint32_t split_rx_hz;
+
     if (want >= 0) {
         radio_want_tx = -1;
         const char *missing = want > 0 && radio_tx_check ? radio_tx_check(radio.mode) : 0;
@@ -2138,6 +2185,10 @@ static int tx_poll(void)
         } else if (want > 0 && !radio_tx.on && radio.rx) {
             if (want > 30 && !by_ptt)
                 want = 30;
+            if (radio_tx_offset_hz != 0) {
+                split_rx_hz = radio.hz;
+                radio_set((uint32_t)((int32_t)radio.hz + radio_tx_offset_hz), radio.mode);
+            }
             for (int i = 0; i < 3; i++)
                 radio_tx.max[i] = 0;
             radio_tx.alcl_max = 0, radio_tx.alcl_min = 0x3FFF;
@@ -2185,6 +2236,10 @@ static int tx_poll(void)
     memcpy(radio_tx.sub_tx, sublink_regs() + 0x20, sizeof radio_tx.sub_tx);
     tx_off();
     radio_tx.on = 0;
+    if (split_rx_hz) {
+        radio_set(split_rx_hz, radio.mode);
+        split_rx_hz = 0;
+    }
     radio_tx_fold = RADIO_FOLD_NONE;
     radio_tx_swr = -1;
     radio_tx.ms = (now - radio_tx.t0) / TICKS_PER_MS;
@@ -2214,6 +2269,50 @@ void radio_poll(void)
         return;
     }
     radio_held = 0;
+    if (dig_tx.req && !dig_tx.active && !radio_tx.on && radio.rx) {
+        dig_tx.req = 0;
+        dig_tx.active = 1;
+        dig_tx.idx = 0;
+        cmd(0x70000000u | (dig_tx.tones[0] & 0xFFFFFFu));
+        cmd(0x7E010000u | (uint32_t)dig_tx.level);
+        tx_on();
+        radio_tx.on = 1;
+        radio_tx.ms_on = 0;
+        dig_tx.next_tick = ticks();
+        if (dig_tx.sym_us < 4000u) {
+            /* Fast FSK/AFSK (e.g. 1200/300 baud APRS): tight microsecond pacing */
+            uint32_t step = (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
+            if (!step) step = 1;
+            uint32_t t = ticks();
+            for (int i = 0; i < dig_tx.n_tones && !dig_tx.abort; i++) {
+                cmd(0x70000000u | (dig_tx.tones[i] & 0xFFFFFFu));
+                t += step;
+                while ((int32_t)(ticks() - t) < 0)
+                    ;
+            }
+            cmd(0x7E000000u);
+            tx_off();
+            radio_tx.on = 0;
+            dig_tx.active = 0;
+        }
+        return;
+    }
+    if (dig_tx.active) {
+        if (dig_tx.abort || dig_tx.idx >= dig_tx.n_tones) {
+            cmd(0x7E000000u);
+            tx_off();
+            radio_tx.on = 0;
+            dig_tx.active = 0;
+            return;
+        }
+        uint32_t now_t = ticks();
+        if ((int32_t)(now_t - dig_tx.next_tick) >= 0) {
+            cmd(0x70000000u | (dig_tx.tones[dig_tx.idx] & 0xFFFFFFu));
+            dig_tx.idx++;
+            dig_tx.next_tick = now_t + (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
+        }
+        return;
+    }
     if (tx_poll())
         return;                         /* transmitting: the rest after */
 
@@ -2286,6 +2385,13 @@ void radio_poll(void)
 
         radio_want_nb = radio_want_nr = radio_want_notch = -1;
         radio_funcs(nb, nr, notch);
+    }
+    if (radio_want_ctcss_apply) {
+        radio_want_ctcss_apply = 0;
+        int fm = (radio.mode == RADIO_FM);
+        int c = radio_tx_ctcss_dhz;
+        cmd(0x71000000u | ((fm && radio_tx_tsql && c > 0) ? 0x10000u : 0u) |
+            (uint32_t)(fm && c > 0 ? (c & 0xFFFF) : 0));
     }
     if ((v = radio_want_fcal) >= 0) {   /* ours: the calibration's IQ (src/dsp/fcal.c) */
         radio_want_fcal = -1;

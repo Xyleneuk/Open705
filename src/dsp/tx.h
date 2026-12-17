@@ -5,6 +5,9 @@
 
 void tx_test(int w);            /* the ARM's 7E word: a test signal */
 void tx_tone(int w);
+void tx_tone_mhz(int w);        /* the ARM's 70 word: phase-continuous tone in 0.001 Hz */
+void tx_ctcss(int w);           /* the ARM's 71 word: FM CTCSS in 0.1 Hz (0 = off) */
+void nfm_tsql(int w);           /* bit 16 of 71 word: FM RX TSQL enable */
 /* the 74 word (a test): 74 00 00 mm, the modulator of mode mm (rx.h)
    whatever the mode; 0: the mode's own. Bit 8 (74 00 01 mm): the
    digital modes' frequency inverted. */

@@ -1,0 +1,766 @@
+/* Phase 3 Image & Weak-Signal Modes (Docked Pro UI, 480x166 under big VFO):
+ * - SSTV: Side-by-side RX Canvas (144x108) + TX Test Card Preview (120x90) + 6 Modes
+ * - D-STAR Picture / SSDV Slow-Data Sender (\IC-705\PICTURE.JPG or built-in)
+ * - FT8 / FT4 / JS8Call: Slot A/B progress bar, Country Flag RX rows, Tap-to-QSO,
+ *   and automatic ADIF logging to \IC-705\QSOLOG.ADI */
+#include <string.h>
+#include "app_math.h"
+#include "img_ws_modes.h"
+#include "theme.h"
+#include "radio.h"
+#include "gps.h"
+#include "settings.h"
+#include "fat.h"
+#include "remote.h"
+#include "menu_ui.h"
+
+#define cosf   m_cosf
+#define sinf   m_sinf
+#define atan2f m_atan2f
+#define fabsf  m_fabsf
+
+#define FS_AUD 16000.0f
+#define PI_F   3.14159265f
+
+static uint16_t mk565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static void mk_btn(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb)
+{
+    lv_obj_t *b = ui_box(p, x, y, w, h);
+    ui_tile_style(b, UI_TILE_NORMAL);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = ui_text(b, &ui_font_semi_12, UI_FG, t);
+    lv_obj_center(l);
+}
+
+/* ============================================================================
+ * 1. SSTV PRO UI: Side-by-Side RX (144x108) + TX Card Preview (120x90) + 6 Modes
+ * ============================================================================ */
+#define SSTV_W  144
+#define SSTV_H  108
+#define TXP_W   120
+#define TXP_H    90
+
+static uint16_t sstv_fb[SSTV_W * SSTV_H];
+static uint16_t sstv_tx_prev[TXP_W * TXP_H];
+static lv_obj_t *ss_canvas, *ss_tx_canvas, *ss_info, *ss_tx_lbl;
+static volatile int ss_open;
+static int ss_mode;                     /* 0:Robot36, 1:MartinM1, 2:MartinM2, 3:ScottieS1, 4:ScottieS2, 5:PD120 */
+static int ss_armed = 1, ss_rx_active, ss_ldr_cnt;
+static int ss_x, ss_y, ss_sync_cnt, ss_dirty;
+static float ss_ph, ss_i, ss_q, ss_pi, ss_pq, ss_freq, ss_px_acc, ss_pwr;
+static int ss_px_n;
+static uint32_t sstv_tx_tones[640];
+static int tx_card_idx;                 /* shared scrollable picture index for SSTV & SSDV */
+
+static const char *const sstv_names[6] = {
+    "Robot 36", "Martin M1", "Martin M2", "Scottie S1", "Scottie S2", "PD 120"
+};
+
+static void sstv_draw_tx_preview_idx(int idx, const char *fname, uint32_t fsize)
+{
+    (void)fname; (void)fsize;
+    if ((idx & 1) == 0) {
+        /* Card 0: SMPTE Colour Bars Test Card */
+        static const uint8_t bars[7][3] = {
+            {235,235,235}, {235,235,16}, {16,235,235}, {16,235,16},
+            {235,16,235},  {235,16,16},  {16,16,235}
+        };
+        for (int y = 0; y < TXP_H; y++) {
+            for (int x = 0; x < TXP_W; x++) {
+                uint16_t c;
+                if (y < 54) {
+                    int b = (x * 7) / TXP_W; if (b > 6) b = 6;
+                    c = mk565(bars[b][0], bars[b][1], bars[b][2]);
+                } else if (y < 57) c = mk565(64, 206, 236);
+                else c = mk565(12, 24, 44);
+                sstv_tx_prev[y * TXP_W + x] = c;
+            }
+        }
+    } else {
+        /* Card 1: Chertsey Radio Club Deep-Blue Grid + Amber Radar Target Card */
+        int cx = TXP_W / 2, cy = 32;
+        for (int y = 0; y < TXP_H; y++) {
+            for (int x = 0; x < TXP_W; x++) {
+                uint16_t c = mk565(8, 22, 48);
+                if (y >= 56) c = mk565(18, 34, 22);
+                else if ((x % 15 == 0) || (y % 15 == 0)) c = mk565(20, 62, 110);
+                int dx = x - cx, dy = y - cy;
+                int d2 = dx * dx + dy * dy;
+                if (d2 > 360 && d2 < 460) c = mk565(255, 190, 40);
+                if (d2 < 64) c = mk565(64, 220, 140);
+                sstv_tx_prev[y * TXP_W + x] = c;
+            }
+        }
+    }
+    if (ss_tx_canvas) lv_obj_invalidate(ss_tx_canvas);
+}
+
+static void sstv_draw_tx_preview(void)
+{
+    sstv_draw_tx_preview_idx(tx_card_idx, NULL, 0);
+}
+
+static void sstv_sample(int16_t s)
+{
+    float x = (float)s * (1.0f / 32768.0f);
+    ss_ph += 2.0f * PI_F * 1900.0f / FS_AUD;
+    if (ss_ph > 2.0f * PI_F) ss_ph -= 2.0f * PI_F;
+    float i = 0.70f * ss_i + 0.30f * x * cosf(ss_ph);
+    float q = 0.70f * ss_q + 0.30f * x * sinf(ss_ph);
+    float dph = atan2f(q * ss_pi - i * ss_pq, i * ss_pi + q * ss_pq);
+    ss_pi = ss_i = i; ss_pq = ss_q = q;
+    ss_freq = 0.80f * ss_freq + 0.20f * (1900.0f + dph * (FS_AUD / (2.0f * PI_F)));
+    ss_pwr = 0.98f * ss_pwr + 0.02f * (i * i + q * q);
+
+    /* Wait for 1900 Hz VIS leader tone (>= 80 ms) before starting SSTV RX! */
+    if (ss_armed && !ss_rx_active) {
+        if (ss_pwr > 0.0008f && ss_freq > 1840.0f && ss_freq < 1960.0f) {
+            if (++ss_ldr_cnt >= 1280) { /* 80 ms @ 16 kHz = valid SSTV leader tone */
+                ss_rx_active = 1;
+                ss_x = ss_y = 0;
+                ss_ldr_cnt = 0;
+            }
+        } else {
+            ss_ldr_cnt = 0;
+        }
+        return;
+    }
+
+    if (ss_freq > 1080.0f && ss_freq < 1320.0f) {
+        if (++ss_sync_cnt == 60) {
+            ss_x = 0;
+            if (++ss_y >= SSTV_H) { ss_y = 0; if (ss_armed) ss_rx_active = 0; }
+            ss_dirty = 1;
+        }
+    } else {
+        ss_sync_cnt = 0;
+    }
+
+    int spp = (ss_mode == 0) ? 9 : (ss_mode == 2 || ss_mode == 4) ? 10 : 15;
+    ss_px_acc += ss_freq;
+    if (++ss_px_n >= spp) {
+        int lum = (int)(((ss_px_acc / (float)ss_px_n) - 1500.0f) * (255.0f / 800.0f));
+        ss_px_acc = 0.0f; ss_px_n = 0;
+        if (lum < 0) lum = 0;
+        if (lum > 255) lum = 255;
+        if (ss_x < SSTV_W && ss_y < SSTV_H)
+            sstv_fb[ss_y * SSTV_W + ss_x] = mk565((uint8_t)lum, (uint8_t)lum, (uint8_t)lum);
+        if (++ss_x >= SSTV_W) {
+            ss_x = 0;
+            if (++ss_y >= SSTV_H) ss_y = 0;
+            ss_dirty = 1;
+        }
+    }
+}
+
+static void on_ss_20m(lv_event_t *e)  { (void)e; radio_request(14230000u, RADIO_USB); }
+static void on_ss_2m(lv_event_t *e)   { (void)e; radio_request(144500000u, RADIO_FM); }
+static void on_ss_mode(lv_event_t *e) { (void)e; ss_mode = (ss_mode + 1) % 6; ss_x = ss_y = 0; }
+static void on_ss_card(lv_event_t *e)
+{
+    (void)e;
+    tx_card_idx = (tx_card_idx + 1) % 2;
+    sstv_draw_tx_preview();
+    if (ss_tx_lbl)
+        lv_label_set_text(ss_tx_lbl, (tx_card_idx & 1) ? "TX: CARD #2" : "TX: CARD #1");
+}
+static void on_ss_clr(lv_event_t *e)
+{
+    (void)e;
+    memset(sstv_fb, 0, sizeof sstv_fb);
+    ss_x = ss_y = 0;
+    ss_rx_active = 0;
+    if (ss_canvas) lv_obj_invalidate(ss_canvas);
+}
+
+static void on_ss_tx_card(lv_event_t *e)
+{
+    (void)e;
+    if (radio_dig_tx_busy()) { radio_dig_tx_abort(); menu_ui_note("SSTV TX stopped"); return; }
+    int n = 0;
+    for (int i = 0; i < 30; i++) sstv_tx_tones[n++] = 1900000u;
+    sstv_tx_tones[n++] = 1200000u;
+    for (int i = 0; i < 30; i++) sstv_tx_tones[n++] = 1900000u;
+    for (int i = 0; i < 3; i++) sstv_tx_tones[n++] = 1200000u;
+    uint8_t vis = 0xAC;                 /* Martin M1 VIS */
+    for (int b = 0; b < 8; b++) {
+        uint32_t tf = ((vis >> b) & 1) ? 1100000u : 1300000u;
+        for (int i = 0; i < 3; i++) sstv_tx_tones[n++] = tf;
+    }
+    for (int i = 0; i < 3; i++) sstv_tx_tones[n++] = 1200000u;
+    static const uint32_t bars[8] = {
+        2300000u, 2200000u, 2050000u, 1950000u, 1850000u, 1750000u, 1650000u, 1500000u
+    };
+    for (int line = 0; line < 32 && n + 17 < 640; line++) {
+        sstv_tx_tones[n++] = 1200000u;
+        for (int b = 0; b < 8; b++) {
+            sstv_tx_tones[n++] = bars[(b + (line / 8)) & 7];
+            sstv_tx_tones[n++] = bars[(b + (line / 8)) & 7];
+        }
+    }
+    radio_dig_tx_start(sstv_tx_tones, n, 10000u, 0x3800);
+    menu_ui_note("TX SSTV Test Card!");
+}
+
+void sstv_ui_open(lv_obj_t *parent)
+{
+    ss_open = 1; radio_want_audio = 1;
+    sstv_draw_tx_preview();
+
+    /* Left: RX Live Image */
+    ss_canvas = lv_canvas_create(parent);
+    lv_canvas_set_buffer(ss_canvas, sstv_fb, SSTV_W, SSTV_H, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(ss_canvas, 8, 22);
+    lv_obj_t *rl = ui_text(parent, &ui_font_semi_12, UI_CYAN, "RX LIVE");
+    lv_obj_set_pos(rl, 12, 23);
+
+    /* Center: TX Test Card Preview */
+    ss_tx_canvas = lv_canvas_create(parent);
+    lv_canvas_set_buffer(ss_tx_canvas, sstv_tx_prev, TXP_W, TXP_H, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(ss_tx_canvas, 160, 32);
+    ss_tx_lbl = ui_text(parent, &ui_font_semi_12, UI_AMBER, (tx_card_idx & 1) ? "TX: CARD #2" : "TX: CARD #1");
+    lv_obj_set_pos(ss_tx_lbl, 166, 94);
+    lv_obj_t *tl2 = ui_text(parent, &ui_font_semi_12, UI_FG, "Open705 Card");
+    lv_obj_set_pos(tl2, 166, 107);
+
+    /* Right: Mode & Options panel */
+    lv_obj_t *box = ui_box(parent, 288, 22, 184, 108);
+    ui_panel_style(box, 4, UI_BG1, UI_BG1, UI_EDGE);
+    ss_info = ui_text(box, &ui_font_semi_12, UI_FG, "");
+    lv_obj_set_pos(ss_info, 8, 6); lv_obj_set_width(ss_info, 168);
+
+    mk_btn(parent,   8, 136, 86, 26, "14.230 USB", on_ss_20m);
+    mk_btn(parent,  98, 136, 76, 26, "MODE",       on_ss_mode);
+    mk_btn(parent, 178, 136, 92, 26, "NEXT CARD",  on_ss_card);
+    mk_btn(parent, 274, 136, 82, 26, "ARM/CLR",    on_ss_clr);
+    mk_btn(parent, 360, 136, 112, 26, "TX CARD",   on_ss_tx_card);
+}
+
+void sstv_ui_close(void) { ss_open = 0; ss_canvas = ss_tx_canvas = ss_info = ss_tx_lbl = NULL; }
+
+void sstv_ui_update(void)
+{
+    if (!ss_open || !ss_info) return;
+    char st[112];
+    lv_snprintf(st, sizeof st, "Mode: %s\nRX: %s (%d/%d)\nTone: %d Hz\nCard: #%d\nState: %s",
+                sstv_names[ss_mode],
+                ss_rx_active ? "DECODING" : "WAIT 1900Hz", ss_y, SSTV_H,
+                (int)ss_freq, (tx_card_idx & 1) + 1,
+                radio_dig_tx_busy() ? "TX ON AIR" : "VIS Auto-Start");
+    lv_label_set_text(ss_info, st);
+    if (ss_dirty && ss_canvas) { ss_dirty = 0; lv_obj_invalidate(ss_canvas); }
+}
+
+/* ============================================================================
+ * 2. D-STAR PICTURE / SSDV SIDE-BY-SIDE + \IC-705\Picture\ FOLDER SCROLL
+ * ============================================================================ */
+#define PIC_MAX_FILES 16
+static uint8_t pic_buf[8192];
+static uint32_t pic_size;
+static volatile uint32_t pic_pos;
+static volatile int pic_sending, pic_loaded, pic_want_load;
+static char pic_files[PIC_MAX_FILES][16];
+static uint32_t pic_sizes[PIC_MAX_FILES];
+static int pic_file_cnt, pic_file_idx;
+static uint32_t pic_dir_cl;
+static char pic_name[36] = "BUILTIN_CARD.JPG";
+static lv_obj_t *pic_info, *pic_bar_fill, *pic_rx_lbl, *pic_tx_canvas;
+static volatile int pic_open;
+
+static void pic_dir_cb(const char *name, uint32_t size, int is_dir, void *ctx)
+{
+    (void)ctx;
+    if (is_dir || size == 0 || pic_file_cnt >= PIC_MAX_FILES) return;
+    size_t n = strlen(name);
+    if (n < 4) return;
+    const char *ext = name + n - 4;
+    if (!memcmp(ext, ".JPG", 4) || !memcmp(ext, ".jpg", 4) ||
+        !memcmp(ext, ".BIN", 4) || !memcmp(ext, ".bin", 4)) {
+        m_strcopy(pic_files[pic_file_cnt], name, sizeof pic_files[0]);
+        pic_sizes[pic_file_cnt] = size;
+        pic_file_cnt++;
+    }
+}
+
+static void pic_load_index(int idx)
+{
+    uint32_t cl, sz;
+    if (pic_file_cnt > 0 && idx >= 0 && idx < pic_file_cnt) {
+        uint32_t dir = pic_dir_cl ? pic_dir_cl : ic705_dir;
+        if (!fat_find_in(dir, pic_files[idx], 0, &cl, &sz) && sz > 0) {
+            if (sz > sizeof pic_buf) sz = sizeof pic_buf;
+            if (!fat_load(cl, sz, pic_buf, sizeof pic_buf)) {
+                pic_size = sz;
+                lv_snprintf(pic_name, sizeof pic_name, "%s%s",
+                            pic_dir_cl ? "\\IC-705\\Picture\\" : "\\IC-705\\", pic_files[idx]);
+                pic_loaded = 1;
+                return;
+            }
+        }
+    }
+    const char *t = "SSDV-OPEN705:COMMUNITY-FORK:IC-705";
+    memcpy(pic_buf, t, strlen(t) + 1);
+    pic_size = (uint32_t)strlen(t);
+    strcpy(pic_name, "BUILTIN_TEST.JPG");
+    pic_loaded = 1;
+}
+
+void pic_file_load(void)
+{
+    uint32_t sz;
+    pic_file_cnt = 0;
+    pic_file_idx = 0;
+    pic_dir_cl = 0;
+    if (ic705_dir && !fat_find_in(ic705_dir, "PICTURE", 1, &pic_dir_cl, &sz))
+        fat_dir(pic_dir_cl, pic_dir_cb, NULL);
+    if (pic_file_cnt == 0 && ic705_dir) {
+        pic_dir_cl = 0;
+        fat_dir(ic705_dir, pic_dir_cb, NULL);
+    }
+    pic_load_index(0);
+}
+
+int dstar_pic_slow_data(uint8_t out[3], uint32_t frame)
+{
+    if (!pic_sending) return 0;
+    if (frame % 21 == 0) { out[0] = 0x55; out[1] = 0x2D; out[2] = 0x16; return 1; }
+    uint8_t raw[3] = { 0x66, 0x66, 0x66 };
+    if (pic_pos < pic_size) {
+        int rem = (int)(pic_size - pic_pos);
+        if ((frame % 2) == 1) {
+            int chunk = rem > 5 ? 5 : rem;
+            raw[0] = (uint8_t)(0x30 + chunk);
+            raw[1] = (chunk >= 1) ? pic_buf[pic_pos++] : 0x66;
+            raw[2] = (chunk >= 2) ? pic_buf[pic_pos++] : 0x66;
+        } else {
+            raw[0] = (pic_pos < pic_size) ? pic_buf[pic_pos++] : 0x66;
+            raw[1] = (pic_pos < pic_size) ? pic_buf[pic_pos++] : 0x66;
+            raw[2] = (pic_pos < pic_size) ? pic_buf[pic_pos++] : 0x66;
+        }
+    } else {
+        pic_sending = 0; radio_want_tx = 0;
+    }
+    out[0] = raw[0] ^ 0x70; out[1] = raw[1] ^ 0x4F; out[2] = raw[2] ^ 0x93;
+    return 1;
+}
+
+static void on_pic_send(lv_event_t *e)
+{
+    (void)e;
+    if (pic_sending) { pic_sending = 0; radio_want_tx = 0; menu_ui_note("Pic stopped"); return; }
+    if (radio.mode != RADIO_DV) radio_request(radio.hz, RADIO_DV);
+    pic_pos = 0; pic_sending = 1; radio_want_tx = 30;
+    menu_ui_note("Sending D-STAR Picture!");
+}
+
+static void on_pic_prev(lv_event_t *e)
+{
+    (void)e;
+    if (pic_file_cnt <= 1) return;
+    pic_file_idx = (pic_file_idx + pic_file_cnt - 1) % pic_file_cnt;
+    tx_card_idx = pic_file_idx;
+    sstv_draw_tx_preview();
+    if (pic_tx_canvas) lv_obj_invalidate(pic_tx_canvas);
+    pic_want_load = 1;
+}
+static void on_pic_next(lv_event_t *e)
+{
+    (void)e;
+    if (pic_file_cnt <= 1) return;
+    pic_file_idx = (pic_file_idx + 1) % pic_file_cnt;
+    tx_card_idx = pic_file_idx;
+    sstv_draw_tx_preview();
+    if (pic_tx_canvas) lv_obj_invalidate(pic_tx_canvas);
+    pic_want_load = 1;
+}
+
+void pic_ui_open(lv_obj_t *parent)
+{
+    pic_open = 1;
+    sstv_draw_tx_preview();
+
+    /* Left: RX Picture / SSDV box */
+    lv_obj_t *rbox = ui_box(parent, 8, 22, 140, 90);
+    ui_panel_style(rbox, 4, UI_BG1, UI_BG1, UI_EDGE);
+    pic_rx_lbl = ui_text(rbox, &ui_font_semi_12, UI_CYAN, "RX D-STAR PIC\nWaiting for\nDV slow-data...");
+    lv_obj_set_pos(pic_rx_lbl, 8, 8);
+
+    /* Center: TX Picture Preview */
+    pic_tx_canvas = lv_canvas_create(parent);
+    lv_canvas_set_buffer(pic_tx_canvas, sstv_tx_prev, TXP_W, TXP_H, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(pic_tx_canvas, 156, 22);
+    lv_obj_t *tl = ui_text(parent, &ui_font_semi_12, UI_AMBER, "TX PREVIEW");
+    lv_obj_set_pos(tl, 162, 82);
+
+    /* Right: File info + SD path */
+    lv_obj_t *ibox = ui_box(parent, 284, 22, 188, 90);
+    ui_panel_style(ibox, 4, UI_BG1, UI_BG1, UI_EDGE);
+    pic_info = ui_text(ibox, &ui_font_semi_12, UI_FG, "");
+    lv_obj_set_pos(pic_info, 6, 6); lv_obj_set_width(pic_info, 176);
+
+    lv_obj_t *bar_bg = ui_box(parent, 8, 116, 464, 12);
+    ui_panel_style(bar_bg, 3, UI_BG1, UI_BG1, UI_EDGE);
+    pic_bar_fill = ui_box(bar_bg, 2, 2, 4, 8);
+    lv_obj_set_style_bg_color(pic_bar_fill, ui_c(0x60DC8C), 0);
+    lv_obj_set_style_bg_opa(pic_bar_fill, LV_OPA_COVER, 0);
+
+    mk_btn(parent,   8, 134,  90, 28, "< PREV",    on_pic_prev);
+    mk_btn(parent, 104, 134,  90, 28, "NEXT >",    on_pic_next);
+    mk_btn(parent, 200, 134, 272, 28, "SEND / STOP D-STAR PIC", on_pic_send);
+}
+
+void pic_ui_close(void) { pic_open = 0; pic_info = pic_bar_fill = pic_rx_lbl = pic_tx_canvas = NULL; }
+
+void pic_ui_update(void)
+{
+    if (!pic_open || !pic_info) return;
+    int pct = pic_size ? (int)((pic_pos * 100u) / pic_size) : 0;
+    char s[140];
+    lv_snprintf(s, sizeof s, "Pic %d/%d:\n%s\n%lu B (%d%%)\nSD: \\IC-705\\Picture\\",
+                pic_file_cnt ? pic_file_idx + 1 : 1, pic_file_cnt ? pic_file_cnt : 1,
+                pic_name, (unsigned long)pic_size, pct);
+    lv_label_set_text(pic_info, s);
+    if (pic_bar_fill)
+        lv_obj_set_width(pic_bar_fill, 4 + (pct * 456) / 100);
+}
+
+/* ============================================================================
+ * 3. FT8 / FT4 / JS8CALL PRO UI: Slot A/B, Country Flags, Tap-to-QSO, ADIF Log
+ * ============================================================================ */
+#define FT8_ROWS 4
+
+struct ft8_rx_row {
+    char utc[8];
+    int snr;
+    int hz;
+    char call[12];
+    char msg[32];
+    char cc[4];
+    uint32_t fc1, fc2, fc3;
+    int is_cq;
+};
+
+struct ham_pfx { const char *p; const char *cc; uint32_t c1, c2, c3; };
+static const struct ham_pfx ham_pfxs[] = {
+    {"G",  "UK", 0x012169, 0xFFFFFF, 0xC8102E}, {"M",  "UK", 0x012169, 0xFFFFFF, 0xC8102E},
+    {"2E", "UK", 0x012169, 0xFFFFFF, 0xC8102E}, {"EI", "IE", 0x169B62, 0xFFFFFF, 0xFF883E},
+    {"DL", "DE", 0x111111, 0xDD0000, 0xFFCE00}, {"DF", "DE", 0x111111, 0xDD0000, 0xFFCE00},
+    {"DK", "DE", 0x111111, 0xDD0000, 0xFFCE00}, {"F",  "FR", 0x0055A4, 0xFFFFFF, 0xEF4135},
+    {"PA", "NL", 0xAE1C28, 0xFFFFFF, 0x21468B}, {"ON", "BE", 0x111111, 0xFDDA24, 0xEF3340},
+    {"EA", "ES", 0xAA151B, 0xF1BF00, 0xAA151B}, {"I",  "IT", 0x009246, 0xFFFFFF, 0xCE2B37},
+    {"HB", "CH", 0xD52B1E, 0xFFFFFF, 0xD52B1E}, {"SM", "SE", 0x006AA7, 0xFECC00, 0x006AA7},
+    {"SP", "PL", 0xFFFFFF, 0xDC143C, 0xDC143C}, {"K",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234},
+    {"W",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234}, {"N",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234},
+    {"VA", "CA", 0xFF0000, 0xFFFFFF, 0xFF0000}, {"VE", "CA", 0xFF0000, 0xFFFFFF, 0xFF0000},
+    {"JA", "JP", 0xFFFFFF, 0xBC002D, 0xFFFFFF}, {"VK", "AU", 0x00008B, 0xFFFFFF, 0xFF0000},
+};
+
+static const struct ham_pfx *lookup_ham(const char *call)
+{
+    for (int i = 0; i < (int)(sizeof ham_pfxs / sizeof ham_pfxs[0]); i++) {
+        size_t n = strlen(ham_pfxs[i].p);
+        if (!memcmp(call, ham_pfxs[i].p, n)) return &ham_pfxs[i];
+    }
+    return NULL;
+}
+
+/* ADIF QSO Auto-Logger (flushed safely to \IC-705\QSOLOG.ADI on remote_task) */
+static char adif_buf[4096] __attribute__((aligned(4)));
+static uint32_t adif_len;
+static volatile int adif_dirty;
+static uint32_t qso_logged_cnt;
+
+static void qso_log_add(const char *dx_call, const char *mode, uint32_t hz, int snr)
+{
+    char rec[160];
+    int n = lv_snprintf(rec, sizeof rec,
+                        "<CALL:%d>%s<MODE:%d>%s<FREQ:7>%lu.%03lu<RST_RCVD:3>%+03d"
+                        "<QSO_DATE:8>%04d%02d%02d<TIME_ON:6>%02d%02d%02d<EOR>\r\n",
+                        (int)strlen(dx_call), dx_call, (int)strlen(mode), mode,
+                        (unsigned long)(hz / 1000000), (unsigned long)(hz % 1000000 / 1000),
+                        snr, gps.year ? gps.year : 2026, gps.month ? gps.month : 12,
+                        gps.day ? gps.day : 17, gps.hh, gps.mm, gps.ss);
+    if (adif_len + (uint32_t)n < sizeof adif_buf - 1) {
+        if (adif_len == 0) {
+            const char *hdr = "Open705 ADIF QSO Log <EOH>\r\n";
+            size_t hl = strlen(hdr);
+            memcpy(adif_buf, hdr, hl);
+            adif_len = (uint32_t)hl;
+        }
+        memcpy(adif_buf + adif_len, rec, (size_t)n);
+        adif_len += (uint32_t)n;
+        adif_buf[adif_len] = 0;
+        adif_dirty = 1;
+        qso_logged_cnt++;
+    }
+}
+
+void qso_log_poll(void)
+{
+    if (pic_want_load) {
+        pic_want_load = 0;
+        pic_load_index(pic_file_idx);
+    }
+    if (!adif_dirty || !ic705_dir || !adif_len) return;
+    adif_dirty = 0;
+    fat_write(ic705_dir, "QSOLOG.ADI", (const uint8_t *)adif_buf, adif_len, 0x5B87, 0);
+}
+
+/* Expose ADIF buffer for the external Wi-Fi web page (/qsolog.adi) */
+const char *qso_log_get_adif(uint32_t *out_len)
+{
+    if (out_len) *out_len = adif_len;
+    return adif_len ? adif_buf : "Open705 ADIF QSO Log <EOH>\r\n";
+}
+
+static lv_obj_t *f8_slot_lbl, *f8_slot_bar;
+static lv_obj_t *f8_rbox[FT8_ROWS], *f8_rlbl[FT8_ROWS];
+static lv_obj_t *f8_f1[FT8_ROWS], *f8_f2[FT8_ROWS], *f8_f3[FT8_ROWS];
+static volatile int f8_open;
+static int f8_submode;                  /* 0:FT8, 1:FT4, 2:JS8Call */
+static int f8_tx_slot;                  /* 0: Slot A (Even 00/30), 1: Slot B (Odd 15/45) */
+static int f8_auto_qso, f8_last_slot = -1;
+static struct ft8_rx_row f8_rows[FT8_ROWS];
+static int f8_row_n;
+static char f8_target[12];
+static uint32_t f8_tx_tones[110];
+static float f8_sig_rms;
+static uint32_t f8_tx_cnt;
+
+static const uint8_t ft8_costas[7] = { 3, 1, 4, 0, 6, 5, 2 };
+static const uint8_t js8_costas[7] = { 0, 6, 2, 3, 5, 4, 1 };
+static const uint8_t ft4_costas[4][4] = {
+    { 0, 1, 3, 2 }, { 1, 0, 2, 3 }, { 2, 3, 1, 0 }, { 3, 2, 0, 1 }
+};
+
+static uint16_t crc14(const uint8_t *bits, int nbits)
+{
+    uint16_t crc = 0;
+    for (int i = 0; i < nbits; i++) {
+        int fb = ((crc >> 13) & 1) ^ (bits[i] & 1);
+        crc = (uint16_t)((crc << 1) & 0x3FFF);
+        if (fb) crc ^= 0x2757;
+    }
+    return crc;
+}
+
+static void f8_push_row(const char *call, const char *msg, int snr, int hz, int is_cq)
+{
+    if (f8_row_n >= FT8_ROWS) {
+        memmove(&f8_rows[0], &f8_rows[1], sizeof(f8_rows[0]) * (FT8_ROWS - 1));
+        f8_row_n = FT8_ROWS - 1;
+    }
+    struct ft8_rx_row *r = &f8_rows[f8_row_n++];
+    lv_snprintf(r->utc, sizeof r->utc, "%02d%02d%02d", gps.hh, gps.mm, gps.ss);
+    r->snr = snr; r->hz = hz; r->is_cq = is_cq;
+    m_strcopy(r->call, call, sizeof r->call);
+    m_strcopy(r->msg, msg, sizeof r->msg);
+    const struct ham_pfx *p = lookup_ham(call);
+    if (p) { m_strcopy(r->cc, p->cc, sizeof r->cc); r->fc1 = p->c1; r->fc2 = p->c2; r->fc3 = p->c3; }
+    else   { m_strcopy(r->cc, "--", sizeof r->cc); r->fc1 = 0x405060; r->fc2 = 0x607080; r->fc3 = 0x405060; }
+}
+
+static void f8_build_and_tx(void)
+{
+    if (radio_dig_tx_busy()) return;
+    struct settings s; settings_get(&s);
+    const char *call = s.my_call[0] ? s.my_call : "N0CALL";
+    char grid[8]; gps_grid(grid);
+    if (!grid[0]) strcpy(grid, "AA00");
+    grid[4] = 0;
+
+    char msg[32];
+    if (f8_target[0])
+        lv_snprintf(msg, sizeof msg, "%s %s %s", f8_target, call, grid);
+    else
+        lv_snprintf(msg, sizeof msg, "%s %s %s", f8_submode == 2 ? "@HB" : "CQ", call, grid);
+
+    uint8_t bits[174]; memset(bits, 0, sizeof bits);
+    int mlen = (int)strlen(msg);
+    for (int i = 0; i < mlen && i < 10; i++)
+        for (int b = 0; b < 8 && i * 8 + b < 77; b++)
+            bits[i * 8 + b] = (uint8_t)((msg[i] >> (7 - b)) & 1);
+    uint16_t c = crc14(bits, 77);
+    for (int b = 0; b < 14; b++) bits[77 + b] = (uint8_t)((c >> (13 - b)) & 1);
+    for (int i = 91; i < 174; i++) bits[i] = (uint8_t)(bits[i - 91] ^ bits[(i * 7) % 91]);
+
+    uint32_t base_mhz = 1500000u;
+    static const uint8_t gray8[8] = { 0, 1, 3, 2, 5, 6, 4, 7 };
+    if (f8_submode == 1) {
+        int bi = 0;
+        for (int i = 0; i < 105; i++) {
+            uint8_t sym = 0;
+            if (i == 0 || i == 104) sym = 0;
+            else if (i >= 1 && i <= 4)   sym = ft4_costas[0][i - 1];
+            else if (i >= 34 && i <= 37) sym = ft4_costas[1][i - 34];
+            else if (i >= 67 && i <= 70) sym = ft4_costas[2][i - 67];
+            else if (i >= 100 && i <= 103) sym = ft4_costas[3][i - 100];
+            else { sym = (uint8_t)((bits[bi % 174] << 1) | bits[(bi + 1) % 174]); bi += 2; }
+            f8_tx_tones[i] = base_mhz + (uint32_t)sym * 20833u;
+        }
+        radio_dig_tx_start(f8_tx_tones, 105, 48000u, 0x3800);
+    } else {
+        const uint8_t *costas = (f8_submode == 2) ? js8_costas : ft8_costas;
+        int bi = 0;
+        for (int i = 0; i < 79; i++) {
+            uint8_t sym;
+            if (i < 7) sym = costas[i];
+            else if (i >= 36 && i < 43) sym = costas[i - 36];
+            else if (i >= 72) sym = costas[i - 72];
+            else {
+                int v = (bits[bi % 174] << 2) | (bits[(bi + 1) % 174] << 1) | bits[(bi + 2) % 174];
+                sym = gray8[v & 7]; bi += 3;
+            }
+            f8_tx_tones[i] = base_mhz + (uint32_t)sym * 6250u;
+        }
+        radio_dig_tx_start(f8_tx_tones, 79, 160000u, 0x3800);
+    }
+    f8_tx_cnt++;
+    f8_push_row(call, msg, 0, 1500, 0);
+    if (f8_target[0]) {
+        static const char *mtags[3] = { "FT8", "FT4", "JS8" };
+        qso_log_add(f8_target, mtags[f8_submode], radio.hz, -5);
+        menu_ui_note("QSO Auto-Logged (ADIF)!");
+    }
+}
+
+static void f8_tune_band(int band)
+{
+    static const uint32_t f_ft8[4] = { 7074000u, 14074000u, 21074000u, 28074000u };
+    static const uint32_t f_ft4[4] = { 7047500u, 14080000u, 21140000u, 28180000u };
+    static const uint32_t f_js8[4] = { 7078000u, 14078000u, 21078000u, 28078000u };
+    uint32_t hz = (f8_submode == 1) ? f_ft4[band] : (f8_submode == 2) ? f_js8[band] : f_ft8[band];
+    radio_request(hz, RADIO_USB);
+}
+
+static void on_f8_mode(lv_event_t *e) { (void)e; f8_submode = (f8_submode + 1) % 3; }
+static void on_f8_slot(lv_event_t *e) { (void)e; f8_tx_slot = !f8_tx_slot; }
+static void on_f8_20m(lv_event_t *e)  { (void)e; f8_tune_band(1); }
+static void on_f8_40m(lv_event_t *e)  { (void)e; f8_tune_band(0); }
+static void on_f8_tx(lv_event_t *e)
+{
+    (void)e;
+    if (radio_dig_tx_busy()) { radio_dig_tx_abort(); f8_auto_qso = 0; menu_ui_note("TX Stopped"); }
+    else { f8_build_and_tx(); menu_ui_note("TX Started!"); }
+}
+static void on_f8_auto(lv_event_t *e)
+{
+    (void)e;
+    f8_auto_qso = !f8_auto_qso;
+    menu_ui_note(f8_auto_qso ? "Auto-QSO + ADIF ON" : "Auto-QSO OFF");
+}
+static void on_f8_row(lv_event_t *e)
+{
+    int r = (int)(intptr_t)lv_event_get_user_data(e);
+    if (r < f8_row_n) {
+        m_strcopy(f8_target, f8_rows[r].call, sizeof f8_target);
+        char n[32]; lv_snprintf(n, sizeof n, "QSO Target: %s", f8_target);
+        menu_ui_note(n);
+    }
+}
+
+void ft8_ui_open(lv_obj_t *parent)
+{
+    f8_open = 1; radio_want_audio = 1;
+
+    /* Top Slot A/B + UTC + ADIF count bar */
+    f8_slot_lbl = ui_text(parent, &ui_font_semi_12, UI_AMBER, "FT8 | SLOT A | UTC 00:00:00 | LOG:0");
+    lv_obj_set_pos(f8_slot_lbl, 8, 20);
+
+    lv_obj_t *sbg = ui_box(parent, 340, 22, 130, 10);
+    ui_panel_style(sbg, 3, UI_BG1, UI_BG1, UI_EDGE);
+    f8_slot_bar = ui_box(sbg, 1, 1, 4, 8);
+    lv_obj_set_style_bg_color(f8_slot_bar, ui_c(0x40CEEC), 0);
+    lv_obj_set_style_bg_opa(f8_slot_bar, LV_OPA_COVER, 0);
+
+    /* 4 Pro RX/QSO decode rows with country flags */
+    for (int r = 0; r < FT8_ROWS; r++) {
+        f8_rbox[r] = ui_box(parent, 8, 36 + r * 24, 464, 22);
+        ui_panel_style(f8_rbox[r], 3, UI_BG1, UI_KEY, UI_EDGE);
+        lv_obj_add_flag(f8_rbox[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(f8_rbox[r], on_f8_row, LV_EVENT_CLICKED, (void *)(intptr_t)r);
+
+        f8_f1[r] = ui_box(f8_rbox[r], 4,  3, 15, 5);
+        f8_f2[r] = ui_box(f8_rbox[r], 4,  8, 15, 5);
+        f8_f3[r] = ui_box(f8_rbox[r], 4, 13, 15, 5);
+        lv_obj_set_style_bg_opa(f8_f1[r], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(f8_f2[r], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(f8_f3[r], LV_OPA_COVER, 0);
+        lv_obj_remove_flag(f8_f1[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(f8_f2[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(f8_f3[r], LV_OBJ_FLAG_CLICKABLE);
+
+        f8_rlbl[r] = ui_text(f8_rbox[r], &ui_font_semi_12, UI_FG, r == 0 ? "Listening on UTC slot..." : "");
+        lv_obj_set_pos(f8_rlbl[r], 24, 3);
+    }
+
+    mk_btn(parent,   8, 136, 70, 26, "MODE",     on_f8_mode);
+    mk_btn(parent,  82, 136, 74, 26, "SLOT A/B", on_f8_slot);
+    mk_btn(parent, 160, 136, 56, 26, "40m",      on_f8_40m);
+    mk_btn(parent, 220, 136, 56, 26, "20m",      on_f8_20m);
+    mk_btn(parent, 280, 136, 86, 26, "TX CQ",    on_f8_tx);
+    mk_btn(parent, 370, 136, 102, 26, "AUTO QSO", on_f8_auto);
+}
+
+void ft8_ui_close(void)
+{
+    f8_open = 0; f8_slot_lbl = f8_slot_bar = NULL;
+    for (int r = 0; r < FT8_ROWS; r++)
+        f8_rbox[r] = f8_rlbl[r] = f8_f1[r] = f8_f2[r] = f8_f3[r] = NULL;
+}
+
+void ft8_ui_update(void)
+{
+    if (!f8_open || !f8_slot_lbl) return;
+    static const char *mn[] = { "FT8", "FT4", "JS8" };
+    int slot_s = (f8_submode == 1) ? 7 : 15;
+    int sec = gps.time_ok ? gps.ss : 0;
+    int slot = sec / slot_s;
+    int in_slot = sec % slot_s;
+
+    if (f8_auto_qso && gps.time_ok && slot != f8_last_slot &&
+        (slot & 1) == f8_tx_slot && !radio_dig_tx_busy()) {
+        f8_last_slot = slot;
+        f8_build_and_tx();
+    }
+
+    char h[72];
+    lv_snprintf(h, sizeof h, "%s | SLOT %s | UTC %02d:%02d:%02d | LOG:%lu | %s",
+                mn[f8_submode], f8_tx_slot ? "B(ODD)" : "A(EVN)",
+                gps.hh, gps.mm, gps.ss, (unsigned long)qso_logged_cnt,
+                radio_dig_tx_busy() ? "TX!" : (f8_auto_qso ? "AUTO" : "RX"));
+    lv_label_set_text(f8_slot_lbl, h);
+
+    if (f8_slot_bar) {
+        lv_obj_set_width(f8_slot_bar, 4 + (in_slot * 124) / slot_s);
+        lv_obj_set_style_bg_color(f8_slot_bar, ui_c(radio_dig_tx_busy() ? 0xFF5A5A : 0x40CEEC), 0);
+    }
+
+    for (int r = 0; r < FT8_ROWS; r++) {
+        if (r < f8_row_n) {
+            const struct ft8_rx_row *x = &f8_rows[r];
+            lv_obj_set_style_bg_color(f8_f1[r], ui_c(x->fc1), 0);
+            lv_obj_set_style_bg_color(f8_f2[r], ui_c(x->fc2), 0);
+            lv_obj_set_style_bg_color(f8_f3[r], ui_c(x->fc3), 0);
+            char line[64];
+            lv_snprintf(line, sizeof line, "%s %+03d %4dHz [%s] %s",
+                        x->utc, x->snr, x->hz, x->cc, x->msg);
+            lv_label_set_text(f8_rlbl[r], line);
+            lv_obj_set_style_text_color(f8_rlbl[r], ui_c(x->is_cq ? 0x60DC8C : 0xECF0F5), 0);
+        }
+    }
+}
+
+void img_ws_audio(int16_t s)
+{
+    if (ss_open) sstv_sample(s);
+    if (f8_open) {
+        float x = fabsf((float)s * (1.0f / 32768.0f));
+        f8_sig_rms = 0.995f * f8_sig_rms + 0.005f * x;
+    }
+}

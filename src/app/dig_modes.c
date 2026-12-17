@@ -1,0 +1,994 @@
+/* Phase 2 Digital Modes for Open705 (Pro UI):
+ * - VHF ACARS (2400 bd AM-MSK) + Live GPS Radar + Country Flags + Click-for-History
+ * - APRS (1200 bd VHF FM / 300 bd HF USB) RX + Live GPS TX Beacon
+ * - CW Auto-Decoder (Narrowband SNR-gated, zero static garbage) + NAVTEX / GMDSS DSC */
+#include <string.h>
+#include "app_math.h"
+#include "dig_modes.h"
+#include "theme.h"
+#include "radio.h"
+#include "gps.h"
+#include "settings.h"
+#include "menu_ui.h"
+
+#define cosf   m_cosf
+#define sinf   m_sinf
+#define sqrtf  m_sqrtf
+#define atan2f m_atan2f
+#define fabsf  m_fabsf
+
+#define FS_AUD 16000.0f
+#define PI_F   3.14159265f
+
+/* Default fallback coordinates (0,0) until IC-705 GPS locks */
+#define HOME_LAT_E6  0
+#define HOME_LON_E6  0
+
+static void get_my_pos(float *lat, float *lon, int *is_gps)
+{
+    if (gps.fix) {
+        *lat = (float)gps.lat_e6 * 1e-6f;
+        *lon = (float)gps.lon_e6 * 1e-6f;
+        *is_gps = 1;
+    } else {
+        *lat = (float)HOME_LAT_E6 * 1e-6f;
+        *lon = (float)HOME_LON_E6 * 1e-6f;
+        *is_gps = 0;
+    }
+}
+
+static void dist_bearing_km(float lat1, float lon1, float lat2, float lon2,
+                            float *dist_km, float *brg_deg)
+{
+    float dlat = (lat2 - lat1) * 111.32f;
+    float dlon = (lon2 - lon1) * 111.32f * cosf(lat1 * PI_F / 180.0f);
+    *dist_km = sqrtf(dlat * dlat + dlon * dlon);
+    float a = atan2f(dlon, dlat) * 180.0f / PI_F;
+    if (a < 0.0f) a += 360.0f;
+    *brg_deg = a;
+}
+
+static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+static void mk_small_btn(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_event_cb_t cb)
+{
+    lv_obj_t *b = ui_box(p, x, y, w, h);
+    ui_tile_style(b, UI_TILE_NORMAL);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = ui_text(b, &ui_font_semi_12, UI_FG, t);
+    lv_obj_center(l);
+}
+
+/* Country flag colour + 2-letter code lookup for aircraft registrations */
+struct ac_ctry { const char *pfx; const char *cc; uint32_t c1, c2, c3; };
+static const struct ac_ctry ac_ctries[] = {
+    { "G-",  "UK", 0x012169, 0xFFFFFF, 0xC8102E },
+    { "EI-", "IE", 0x169B62, 0xFFFFFF, 0xFF883E },
+    { "N",   "US", 0x3C3B6E, 0xFFFFFF, 0xB22234 },
+    { "D-",  "DE", 0x111111, 0xDD0000, 0xFFCE00 },
+    { "F-",  "FR", 0x0055A4, 0xFFFFFF, 0xEF4135 },
+    { "PH-", "NL", 0xAE1C28, 0xFFFFFF, 0x21468B },
+    { "EC-", "ES", 0xAA151B, 0xF1BF00, 0xAA151B },
+    { "HB-", "CH", 0xD52B1E, 0xFFFFFF, 0xD52B1E },
+    { "OO-", "BE", 0x111111, 0xFDDA24, 0xEF3340 },
+    { "I-",  "IT", 0x009246, 0xFFFFFF, 0xCE2B37 },
+    { "C-",  "CA", 0xFF0000, 0xFFFFFF, 0xFF0000 },
+    { "JA",  "JP", 0xFFFFFF, 0xBC002D, 0xFFFFFF },
+    { "SE-", "SE", 0x006AA7, 0xFECC00, 0x006AA7 },
+    { "LN-", "NO", 0xBA0C2F, 0xFFFFFF, 0x00205B },
+    { "OY-", "DK", 0xC60C30, 0xFFFFFF, 0xC60C30 },
+    { "OE-", "AT", 0xED2939, 0xFFFFFF, 0xED2939 },
+    { "SP-", "PL", 0xFFFFFF, 0xDC143C, 0xDC143C },
+};
+
+static const struct ac_ctry *lookup_ac_ctry(const char *reg)
+{
+    for (int i = 0; i < (int)(sizeof ac_ctries / sizeof ac_ctries[0]); i++) {
+        size_t n = strlen(ac_ctries[i].pfx);
+        if (!memcmp(reg, ac_ctries[i].pfx, n))
+            return &ac_ctries[i];
+    }
+    return NULL;
+}
+
+static const char *lookup_airline(const char *flt)
+{
+    static const struct { const char *c; const char *n; } al[] = {
+        {"BAW","British Airways"},{"BA","British Airways"},{"EZY","easyJet"},
+        {"RYR","Ryanair"},{"DLH","Lufthansa"},{"AFR","Air France"},{"KLM","KLM"},
+        {"VIR","Virgin Atlantic"},{"UAL","United"},{"AAL","American"},{"DAL","Delta"},
+        {"EIN","Aer Lingus"},{"SWR","Swiss"},{"IBE","Iberia"},{"SAS","SAS"},
+        {"UAE","Emirates"},{"QTR","Qatar"},{"SIA","Singapore"},{"ACA","Air Canada"},
+        {"LOG","Loganair"},{"EXS","Jet2"},{"TOM","TUI"},{"WZZ","Wizz Air"}
+    };
+    for (int i = 0; i < (int)(sizeof al / sizeof al[0]); i++) {
+        size_t n = strlen(al[i].c);
+        if (!memcmp(flt, al[i].c, n)) return al[i].n;
+    }
+    return "Aircraft";
+}
+
+/* ============================================================================
+ * 1. VHF ACARS (2400 bd AM-MSK) + LIVE GPS RADAR + FLAGS + CLICK HISTORY
+ * ============================================================================ */
+#define RADAR_W 116
+#define RADAR_H 110
+#define ACARS_MAX_AC  10
+#define ACARS_HIST_N   5
+#define ACARS_VIS_ROWS 3
+
+struct acars_ac {
+    char reg[10];
+    char flt[10];
+    char airline[20];
+    char cc[4];
+    uint32_t fc1, fc2, fc3;
+    float lat, lon;
+    int valid_pos;
+    uint32_t seen;
+    char hist[ACARS_HIST_N][48];
+    int hist_n;
+};
+
+static uint16_t radar_buf[RADAR_W * RADAR_H];
+static lv_obj_t *ac_canvas, *ac_hdr, *ac_rng_lbl;
+static lv_obj_t *ac_row_box[ACARS_VIS_ROWS], *ac_row_lbl[ACARS_VIS_ROWS];
+static lv_obj_t *ac_flag_s1[ACARS_VIS_ROWS], *ac_flag_s2[ACARS_VIS_ROWS], *ac_flag_s3[ACARS_VIS_ROWS];
+static lv_obj_t *ac_hist_panel, *ac_hist_title, *ac_hist_body;
+static volatile int ac_open;
+static int ac_range_km = 150;
+static struct acars_ac ac_list[ACARS_MAX_AC];
+static int ac_count, ac_sel_hist = -1;
+static uint32_t ac_msg_cnt;
+
+/* 2400 bd MSK demodulator state with zero-crossing clock recovery */
+static float ac_p1, ac_p2, ac_i1, ac_q1, ac_i2, ac_q2, ac_bit_acc, ac_sym_phase;
+static uint32_t ac_shift;
+static int ac_in_frame, ac_bit_cnt, ac_byte_idx, ac_prev_s, ac_inv;
+static uint8_t ac_cur_byte;
+static char ac_frame[128];
+
+static float parse_coord(const char *p, int deg_digits)
+{
+    float d = 0.0f;
+    for (int i = 0; i < deg_digits; i++) {
+        if (p[i] < '0' || p[i] > '9') return 999.0f;
+        d = d * 10.0f + (float)(p[i] - '0');
+    }
+    if (p[deg_digits] == '.') {
+        float sc = 0.1f;
+        for (int i = deg_digits + 1; p[i] >= '0' && p[i] <= '9' && i < deg_digits + 5; i++) {
+            d += (float)(p[i] - '0') * sc;
+            sc *= 0.1f;
+        }
+        return d;
+    }
+    if (p[deg_digits] >= '0' && p[deg_digits] <= '9' &&
+        p[deg_digits + 1] >= '0' && p[deg_digits + 1] <= '9') {
+        float m = (float)((p[deg_digits] - '0') * 10 + (p[deg_digits + 1] - '0'));
+        return d + m / 60.0f;
+    }
+    return 999.0f;
+}
+
+static void acars_handle_frame(const char *buf, int len)
+{
+    if (len < 12) return;
+    char reg[10] = {0}, flt[10] = {0};
+    int j = 0;
+    for (int i = 1; i < 8 && i < len && j < 9; i++)
+        if (buf[i] > ' ' && buf[i] != '.') reg[j++] = buf[i];
+    if (!reg[0]) m_strcopy(reg, "ACFT", sizeof reg);
+
+    /* Extract optional flight ID if present after label */
+    int fj = 0;
+    for (int i = 10; i < 16 && i < len && fj < 7; i++)
+        if ((buf[i] >= 'A' && buf[i] <= 'Z') || (buf[i] >= '0' && buf[i] <= '9'))
+            flt[fj++] = buf[i];
+
+    float lat = 999.0f, lon = 999.0f;
+    for (int i = 8; i + 10 < len; i++) {
+        if ((buf[i] == 'N' || buf[i] == 'S') && buf[i + 1] >= '0' && buf[i + 1] <= '9') {
+            float la = parse_coord(buf + i + 1, 2);
+            if (la <= 90.0f) {
+                if (buf[i] == 'S') la = -la;
+                for (int k = i + 5; k + 4 < len && k < i + 14; k++) {
+                    if ((buf[k] == 'E' || buf[k] == 'W') && buf[k + 1] >= '0' && buf[k + 1] <= '9') {
+                        float lo = parse_coord(buf + k + 1, 3);
+                        if (lo <= 180.0f) {
+                            if (buf[k] == 'W') lo = -lo;
+                            lat = la; lon = lo;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (lat < 900.0f) break;
+    }
+
+    int slot = -1;
+    for (int i = 0; i < ac_count; i++)
+        if (!strcmp(ac_list[i].reg, reg)) { slot = i; break; }
+    if (slot < 0) {
+        if (ac_count < ACARS_MAX_AC) slot = ac_count++;
+        else {
+            memmove(&ac_list[0], &ac_list[1], sizeof(ac_list[0]) * (ACARS_MAX_AC - 1));
+            slot = ACARS_MAX_AC - 1;
+        }
+        memset(&ac_list[slot], 0, sizeof ac_list[slot]);
+        m_strcopy(ac_list[slot].reg, reg, sizeof ac_list[slot].reg);
+        const struct ac_ctry *ct = lookup_ac_ctry(reg);
+        if (ct) {
+            m_strcopy(ac_list[slot].cc, ct->cc, sizeof ac_list[slot].cc);
+            ac_list[slot].fc1 = ct->c1; ac_list[slot].fc2 = ct->c2; ac_list[slot].fc3 = ct->c3;
+        } else {
+            m_strcopy(ac_list[slot].cc, "--", sizeof ac_list[slot].cc);
+            ac_list[slot].fc1 = 0x406080; ac_list[slot].fc2 = 0x6080A0; ac_list[slot].fc3 = 0x406080;
+        }
+    }
+    if (flt[0]) {
+        m_strcopy(ac_list[slot].flt, flt, sizeof ac_list[slot].flt);
+        m_strcopy(ac_list[slot].airline, lookup_airline(flt), sizeof ac_list[slot].airline);
+    } else if (!ac_list[slot].airline[0]) {
+        m_strcopy(ac_list[slot].airline, "ACARS VHF", sizeof ac_list[slot].airline);
+    }
+    if (lat < 900.0f) {
+        ac_list[slot].lat = lat;
+        ac_list[slot].lon = lon;
+        ac_list[slot].valid_pos = 1;
+    }
+    ac_msg_cnt++;
+    ac_list[slot].seen = ac_msg_cnt;
+
+    /* Append message into this aircraft's personal history */
+    int hi = ac_list[slot].hist_n;
+    if (hi >= ACARS_HIST_N) {
+        memmove(ac_list[slot].hist[0], ac_list[slot].hist[1], sizeof(ac_list[slot].hist[0]) * (ACARS_HIST_N - 1));
+        hi = ACARS_HIST_N - 1;
+    } else {
+        ac_list[slot].hist_n++;
+    }
+    lv_snprintf(ac_list[slot].hist[hi], sizeof ac_list[slot].hist[0],
+                "%02d:%02d %.*s", gps.hh, gps.mm, len - 8 > 36 ? 36 : len - 8, buf + 8);
+}
+
+static void acars_sample(int16_t s)
+{
+    float x = (float)s * (1.0f / 32768.0f);
+    ac_p1 += 2.0f * PI_F * 1200.0f / FS_AUD;
+    ac_p2 += 2.0f * PI_F * 2400.0f / FS_AUD;
+    if (ac_p1 > 2.0f * PI_F) ac_p1 -= 2.0f * PI_F;
+    if (ac_p2 > 2.0f * PI_F) ac_p2 -= 2.0f * PI_F;
+
+    ac_i1 = 0.72f * ac_i1 + 0.28f * x * cosf(ac_p1);
+    ac_q1 = 0.72f * ac_q1 + 0.28f * x * sinf(ac_p1);
+    ac_i2 = 0.72f * ac_i2 + 0.28f * x * cosf(ac_p2);
+    ac_q2 = 0.72f * ac_q2 + 0.28f * x * sinf(ac_p2);
+
+    float diff = (ac_i2 * ac_i2 + ac_q2 * ac_q2) - (ac_i1 * ac_i1 + ac_q1 * ac_q1);
+    int cur_s = diff > 0.0f ? 1 : 0;
+    if (cur_s != ac_prev_s) {
+        ac_prev_s = cur_s;
+        /* Nudge symbol clock toward bit center on every tone transition */
+        if (ac_sym_phase < 0.45f) ac_sym_phase += 0.12f;
+        else if (ac_sym_phase > 0.55f) ac_sym_phase -= 0.12f;
+    }
+    ac_bit_acc += diff;
+    ac_sym_phase += 2400.0f / FS_AUD;
+    if (ac_sym_phase >= 1.0f) {
+        ac_sym_phase -= 1.0f;
+        int bit = ac_bit_acc > 0.0f ? 1 : 0;
+        ac_bit_acc = 0.0f;
+        if (!ac_in_frame) {
+            ac_shift = ((ac_shift >> 1) | ((uint32_t)bit << 31));
+            uint32_t w = (ac_shift >> 8) & 0xFFFFFFu;
+            uint32_t wi = ((~ac_shift) >> 8) & 0xFFFFFFu;
+            if (w == 0x011616u || wi == 0x011616u || (w & 0xFFFFu) == 0x0116u) {
+                ac_in_frame = 1; ac_inv = (wi == 0x011616u);
+                ac_bit_cnt = 0; ac_byte_idx = 0; ac_cur_byte = 0;
+            }
+        } else {
+            if (ac_inv) bit ^= 1;
+            ac_cur_byte = (uint8_t)((ac_cur_byte >> 1) | (bit << 7));
+            if (++ac_bit_cnt == 8) {
+                uint8_t ch = ac_cur_byte & 0x7F;
+                ac_bit_cnt = 0; ac_cur_byte = 0;
+                if (ch == 0x03 || ch == 0x17 || ch == 0x7F || ac_byte_idx >= (int)sizeof(ac_frame) - 2) {
+                    ac_frame[ac_byte_idx] = 0;
+                    acars_handle_frame(ac_frame, ac_byte_idx);
+                    ac_in_frame = 0;
+                } else if (ch >= 0x20 && ch <= 0x7E) {
+                    ac_frame[ac_byte_idx++] = (char)ch;
+                }
+            }
+        }
+    }
+}
+
+static void radar_px(int x, int y, uint16_t c)
+{
+    if (x >= 0 && x < RADAR_W && y >= 0 && y < RADAR_H)
+        radar_buf[y * RADAR_W + x] = c;
+}
+
+static void radar_circle(int cx, int cy, int r, uint16_t c)
+{
+    int x = r, y = 0, err = 1 - r;
+    while (x >= y) {
+        radar_px(cx + x, cy + y, c); radar_px(cx + y, cy + x, c);
+        radar_px(cx - y, cy + x, c); radar_px(cx - x, cy + y, c);
+        radar_px(cx - x, cy - y, c); radar_px(cx - y, cy - x, c);
+        radar_px(cx + y, cy - x, c); radar_px(cx + x, cy - y, c);
+        y++;
+        if (err < 0) err += 2 * y + 1;
+        else { x--; err += 2 * (y - x) + 1; }
+    }
+}
+
+static void radar_redraw(void)
+{
+    uint16_t bg = rgb565(6, 18, 12), ring = rgb565(20, 105, 55), axis = rgb565(14, 65, 36);
+    uint16_t self_c = rgb565(0, 230, 255), blip_c = rgb565(255, 210, 40);
+    for (int i = 0; i < RADAR_W * RADAR_H; i++) radar_buf[i] = bg;
+    int cx = RADAR_W / 2, cy = RADAR_H / 2, max_r = (RADAR_H / 2) - 6;
+    for (int x = cx - max_r; x <= cx + max_r; x++) radar_px(x, cy, axis);
+    for (int y = cy - max_r; y <= cy + max_r; y++) radar_px(cx, y, axis);
+    radar_circle(cx, cy, max_r / 3, ring);
+    radar_circle(cx, cy, (max_r * 2) / 3, ring);
+    radar_circle(cx, cy, max_r, ring);
+    for (int dy = -2; dy <= 2; dy++)
+        for (int dx = -2; dx <= 2; dx++)
+            radar_px(cx + dx, cy + dy, self_c);
+
+    float my_lat, my_lon; int is_gps;
+    get_my_pos(&my_lat, &my_lon, &is_gps);
+    for (int i = 0; i < ac_count; i++) {
+        if (!ac_list[i].valid_pos) continue;
+        float dk, brg;
+        dist_bearing_km(my_lat, my_lon, ac_list[i].lat, ac_list[i].lon, &dk, &brg);
+        if (dk > (float)ac_range_km) continue;
+        float r = (dk / (float)ac_range_km) * (float)max_r;
+        float rad = brg * PI_F / 180.0f;
+        int px = cx + (int)(r * sinf(rad)), py = cy - (int)(r * cosf(rad));
+        for (int dy = -2; dy <= 2; dy++)
+            for (int dx = -2; dx <= 2; dx++)
+                radar_px(px + dx, py + dy, blip_c);
+    }
+    if (ac_canvas) lv_obj_invalidate(ac_canvas);
+}
+
+static void on_ac_tune1(lv_event_t *e) { (void)e; radio_request(131525000u, RADIO_AM); }
+static void on_ac_tune2(lv_event_t *e) { (void)e; radio_request(131725000u, RADIO_AM); }
+static void on_ac_rng(lv_event_t *e)
+{
+    (void)e;
+    ac_range_km = (ac_range_km == 50) ? 150 : (ac_range_km == 150) ? 300 : 50;
+    radar_redraw();
+}
+
+static void on_ac_row(lv_event_t *e)
+{
+    int r = (int)(intptr_t)lv_event_get_user_data(e);
+    int idx = ac_count - 1 - r;
+    if (idx < 0 || idx >= ac_count || !ac_hist_panel) return;
+    ac_sel_hist = idx;
+    const struct acars_ac *a = &ac_list[idx];
+    char title[56];
+    lv_snprintf(title, sizeof title, "[%s] %s  (%s)  - %d msgs",
+                a->cc, a->reg, a->airline, a->hist_n);
+    lv_label_set_text(ac_hist_title, title);
+    char body[ACARS_HIST_N * 52]; body[0] = 0;
+    for (int i = 0; i < a->hist_n; i++) {
+        m_strcat(body, a->hist[i], sizeof body);
+        m_strcat(body, "\n", sizeof body);
+    }
+    lv_label_set_text(ac_hist_body, body[0] ? body : "No messages yet.");
+    lv_obj_remove_flag(ac_hist_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void on_ac_hist_close(lv_event_t *e)
+{
+    (void)e;
+    ac_sel_hist = -1;
+    if (ac_hist_panel) lv_obj_add_flag(ac_hist_panel, LV_OBJ_FLAG_HIDDEN);
+}
+
+void acars_ui_open(lv_obj_t *parent)
+{
+    ac_open = 1;
+    ac_sel_hist = -1;
+    radio_want_audio = 1;
+    ac_hdr = ui_text(parent, &ui_font_semi_12, UI_AMBER, "ACARS | GPS: ...");
+    lv_obj_set_pos(ac_hdr, 8, 19);
+
+    ac_canvas = lv_canvas_create(parent);
+    lv_canvas_set_buffer(ac_canvas, radar_buf, RADAR_W, RADAR_H, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(ac_canvas, 8, 34);
+    radar_redraw();
+
+    ac_rng_lbl = ui_text(parent, &ui_font_semi_12, UI_CYAN, "150km");
+    lv_obj_set_pos(ac_rng_lbl, 11, 36);
+
+    /* Right side: 3 clickable aircraft rows with country flag stripe + details */
+    for (int r = 0; r < ACARS_VIS_ROWS; r++) {
+        ac_row_box[r] = ui_box(parent, 130, 34 + r * 34, 342, 32);
+        ui_panel_style(ac_row_box[r], 4, UI_BG1, UI_KEY, UI_EDGE);
+        lv_obj_add_flag(ac_row_box[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(ac_row_box[r], on_ac_row, LV_EVENT_CLICKED, (void *)(intptr_t)r);
+
+        ac_flag_s1[r] = ui_box(ac_row_box[r], 5,  5, 18, 7);
+        ac_flag_s2[r] = ui_box(ac_row_box[r], 5, 12, 18, 7);
+        ac_flag_s3[r] = ui_box(ac_row_box[r], 5, 19, 18, 7);
+        lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_COVER, 0);
+        lv_obj_remove_flag(ac_flag_s1[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(ac_flag_s2[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(ac_flag_s3[r], LV_OBJ_FLAG_CLICKABLE);
+
+        ac_row_lbl[r] = ui_text(ac_row_box[r], &ui_font_semi_12, UI_FG, r == 0 ? "Listening 2400bd MSK (tap plane for msgs)" : "");
+        lv_obj_set_pos(ac_row_lbl[r], 28, 2);
+        lv_obj_set_width(ac_row_lbl[r], 308);
+    }
+
+    mk_small_btn(parent,   8, 138, 108, 25, "131.525 AM", on_ac_tune1);
+    mk_small_btn(parent, 122, 138, 108, 25, "131.725 AM", on_ac_tune2);
+    mk_small_btn(parent, 236, 138, 136, 25, "RNG 50/150/300", on_ac_rng);
+
+    /* Aircraft message history overlay */
+    ac_hist_panel = ui_box(parent, 12, 20, 456, 140);
+    ui_panel_style(ac_hist_panel, 6, UI_BG0, UI_BG1, UI_CYAN);
+    lv_obj_add_flag(ac_hist_panel, LV_OBJ_FLAG_HIDDEN);
+    ac_hist_title = ui_text(ac_hist_panel, &ui_font_bold_16, UI_AMBER, "");
+    lv_obj_set_pos(ac_hist_title, 10, 6);
+    ac_hist_body = ui_text(ac_hist_panel, &ui_font_semi_12, UI_FG, "");
+    lv_obj_set_pos(ac_hist_body, 10, 28);
+    lv_obj_set_width(ac_hist_body, 436);
+    mk_small_btn(ac_hist_panel, 366, 108, 80, 24, "BACK", on_ac_hist_close);
+}
+
+void acars_ui_close(void)
+{
+    ac_open = 0;
+    ac_canvas = ac_hdr = ac_rng_lbl = ac_hist_panel = ac_hist_title = ac_hist_body = NULL;
+    for (int r = 0; r < ACARS_VIS_ROWS; r++)
+        ac_row_box[r] = ac_row_lbl[r] = ac_flag_s1[r] = ac_flag_s2[r] = ac_flag_s3[r] = NULL;
+}
+
+void acars_ui_update(void)
+{
+    if (!ac_open || !ac_hdr) return;
+    float lat, lon; int is_gps;
+    get_my_pos(&lat, &lon, &is_gps);
+    char h[72];
+    lv_snprintf(h, sizeof h, "%lu.%03lu AM | GPS:%s | AC:%d | MSG:%lu (Tap plane)",
+                (unsigned long)(radio.hz / 1000000),
+                (unsigned long)(radio.hz % 1000000 / 1000),
+                is_gps ? "FIX" : "HOME", ac_count, (unsigned long)ac_msg_cnt);
+    lv_label_set_text(ac_hdr, h);
+    if (ac_rng_lbl) {
+        char r[16]; lv_snprintf(r, sizeof r, "%dkm", ac_range_km);
+        lv_label_set_text(ac_rng_lbl, r);
+    }
+    for (int r = 0; r < ACARS_VIS_ROWS; r++) {
+        int idx = ac_count - 1 - r;
+        if (idx >= 0 && idx < ac_count) {
+            const struct acars_ac *a = &ac_list[idx];
+            lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(a->fc1), 0);
+            lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(a->fc2), 0);
+            lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(a->fc3), 0);
+            char txt[64];
+            if (a->valid_pos) {
+                float dk, brg;
+                dist_bearing_km(lat, lon, a->lat, a->lon, &dk, &brg);
+                lv_snprintf(txt, sizeof txt, "%s %s  %dkm %03d*\n%s (%d msgs)",
+                            a->cc, a->reg, (int)dk, (int)brg, a->airline, a->hist_n);
+            } else {
+                lv_snprintf(txt, sizeof txt, "%s %s  %s\n%s (%d msgs)",
+                            a->cc, a->reg, a->flt, a->airline, a->hist_n);
+            }
+            lv_label_set_text(ac_row_lbl[r], txt);
+        } else if (ac_count > 0) {
+            lv_label_set_text(ac_row_lbl[r], "");
+        }
+    }
+    radar_redraw();
+}
+
+/* ============================================================================
+ * 2. APRS (1200 bd VHF FM / 300 bd HF USB) RX + LIVE GPS TX BEACON
+ * ============================================================================ */
+#define APRS_LOG_N 6
+static lv_obj_t *ap_hdr, *ap_log_lbl, *ap_st_lbl;
+static volatile int ap_open;
+static int ap_hf_mode;
+static char ap_logs[APRS_LOG_N][56];
+static int ap_log_head;
+static uint32_t ap_pkt_cnt;
+
+static float ap_pm, ap_ps, ap_im, ap_qm, ap_is, ap_qs, ap_acc, ap_phase;
+static int ap_last_tone, ap_ones, ap_in_pkt, ap_bit_i, ap_len;
+static uint8_t ap_cur, ap_buf[128];
+static uint32_t ap_tx_tones[1600];
+
+static uint16_t ax25_crc16(const uint8_t *data, int len)
+{
+    uint16_t crc = 0xFFFF;
+    for (int i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 1) ? (uint16_t)((crc >> 1) ^ 0x8408) : (uint16_t)(crc >> 1);
+    }
+    return (uint16_t)(~crc);
+}
+
+static void aprs_push_pkt(const uint8_t *f, int n)
+{
+    if (n < 16) return;
+    uint16_t got = (uint16_t)(f[n - 2] | (f[n - 1] << 8));
+    if (ax25_crc16(f, n - 2) != got) return;
+    char src[10] = {0}; int j = 0;
+    for (int i = 7; i < 13; i++) { char c = (char)(f[i] >> 1); if (c > ' ') src[j++] = c; }
+    int ssid = (f[13] >> 1) & 0x0F;
+    if (ssid) lv_snprintf(src + j, sizeof src - j, "-%d", ssid);
+    int p = 14;
+    while (p < n - 2 && !(f[p - 1] & 1)) p += 7;
+    if (p + 2 < n - 2) p += 2;
+    char line[56];
+    int mlen = (n - 2) - p;
+    if (mlen > 34) mlen = 34;
+    if (mlen < 0) mlen = 0;
+    lv_snprintf(line, sizeof line, "%s> %.*s", src, mlen, (const char *)(f + p));
+    m_strcopy(ap_logs[ap_log_head], line, sizeof ap_logs[0]);
+    ap_log_head = (ap_log_head + 1) % APRS_LOG_N;
+    ap_pkt_cnt++;
+}
+
+static void aprs_sample(int16_t s)
+{
+    float x = (float)s * (1.0f / 32768.0f);
+    float fm = ap_hf_mode ? 1600.0f : 1200.0f, fs = ap_hf_mode ? 1800.0f : 2200.0f;
+    float bd = ap_hf_mode ? 300.0f : 1200.0f, a = ap_hf_mode ? 0.12f : 0.30f;
+    ap_pm += 2.0f * PI_F * fm / FS_AUD; ap_ps += 2.0f * PI_F * fs / FS_AUD;
+    if (ap_pm > 2.0f * PI_F) ap_pm -= 2.0f * PI_F;
+    if (ap_ps > 2.0f * PI_F) ap_ps -= 2.0f * PI_F;
+    ap_im = (1.0f - a) * ap_im + a * x * cosf(ap_pm);
+    ap_qm = (1.0f - a) * ap_qm + a * x * sinf(ap_pm);
+    ap_is = (1.0f - a) * ap_is + a * x * cosf(ap_ps);
+    ap_qs = (1.0f - a) * ap_qs + a * x * sinf(ap_ps);
+    ap_acc += (ap_im * ap_im + ap_qm * ap_qm) - (ap_is * ap_is + ap_qs * ap_qs);
+    ap_phase += bd / FS_AUD;
+    if (ap_phase >= 1.0f) {
+        ap_phase -= 1.0f;
+        int tone = ap_acc > 0.0f ? 1 : 0; ap_acc = 0.0f;
+        int bit = (tone == ap_last_tone) ? 1 : 0; ap_last_tone = tone;
+        if (bit) {
+            if (++ap_ones == 7) { ap_in_pkt = 0; ap_ones = 0; }
+            else if (ap_in_pkt) {
+                ap_cur = (uint8_t)((ap_cur >> 1) | 0x80);
+                if (++ap_bit_i == 8) {
+                    if (ap_len < (int)sizeof ap_buf) ap_buf[ap_len++] = ap_cur;
+                    ap_bit_i = 0; ap_cur = 0;
+                }
+            }
+        } else {
+            if (ap_ones == 6) {
+                if (ap_in_pkt && ap_len >= 16) aprs_push_pkt(ap_buf, ap_len);
+                ap_in_pkt = 1; ap_len = 0; ap_bit_i = 0; ap_cur = 0;
+            } else if (ap_ones != 5 && ap_in_pkt) {
+                ap_cur >>= 1;
+                if (++ap_bit_i == 8) {
+                    if (ap_len < (int)sizeof ap_buf) ap_buf[ap_len++] = ap_cur;
+                    ap_bit_i = 0; ap_cur = 0;
+                }
+            }
+            ap_ones = 0;
+        }
+    }
+}
+
+static void ax25_put_call(uint8_t *out, const char *call, int ssid, int last)
+{
+    for (int i = 0; i < 6; i++) {
+        char c = (call[i] && call[i] != '-') ? call[i] : ' ';
+        out[i] = (uint8_t)(c << 1);
+    }
+    out[6] = (uint8_t)(0x60 | ((ssid & 0x0F) << 1) | (last ? 1 : 0));
+}
+
+static void on_aprs_tx_beacon(lv_event_t *e)
+{
+    (void)e;
+    if (radio_dig_tx_busy()) { menu_ui_note("TX busy"); return; }
+    struct settings s; settings_get(&s);
+    const char *call = s.my_call[0] ? s.my_call : "N0CALL";
+    float lat, lon; int is_gps;
+    get_my_pos(&lat, &lon, &is_gps);
+    char ns = lat >= 0 ? 'N' : 'S', ew = lon >= 0 ? 'E' : 'W';
+    float alat = fabsf(lat), alon = fabsf(lon);
+    int ld = (int)alat, lm = (int)((alat - ld) * 60.0f), lmf = (int)(((alat - ld) * 60.0f - lm) * 100.0f);
+    int od = (int)alon, om = (int)((alon - od) * 60.0f), omf = (int)(((alon - od) * 60.0f - om) * 100.0f);
+
+    uint8_t pkt[128]; int p = 0;
+    ax25_put_call(pkt + p, "APZ705", 0, 0); p += 7;
+    ax25_put_call(pkt + p, call,     7, 0); p += 7;
+    ax25_put_call(pkt + p, "WIDE1 ", 1, 0); p += 7;
+    ax25_put_call(pkt + p, "WIDE2 ", 1, 1); p += 7;
+    pkt[p++] = 0x03; pkt[p++] = 0xF0;
+    p += lv_snprintf((char *)(pkt + p), sizeof pkt - p - 2,
+                     "!%02d%02d.%02d%c/%03d%02d.%02d%c-Open705 IC-705",
+                     ld, lm, lmf, ns, od, om, omf, ew);
+    uint16_t fcs = ax25_crc16(pkt, p);
+    pkt[p++] = (uint8_t)(fcs & 0xFF); pkt[p++] = (uint8_t)(fcs >> 8);
+
+    uint32_t f_mark = ap_hf_mode ? 1600000u : 1200000u;
+    uint32_t f_space = ap_hf_mode ? 1800000u : 2200000u;
+    int nt = 0, tone = 0, ones = 0;
+    for (int f = 0; f < 30 && nt + 8 < 1600; f++) {
+        uint8_t b = 0x7E;
+        for (int k = 0; k < 8; k++) {
+            if (!((b >> k) & 1)) tone = !tone;
+            ap_tx_tones[nt++] = tone ? f_mark : f_space;
+        }
+    }
+    for (int i = 0; i < p && nt + 12 < 1600; i++) {
+        for (int k = 0; k < 8; k++) {
+            int bit = (pkt[i] >> k) & 1;
+            if (bit) {
+                ap_tx_tones[nt++] = tone ? f_mark : f_space;
+                if (++ones == 5) { tone = !tone; ap_tx_tones[nt++] = tone ? f_mark : f_space; ones = 0; }
+            } else { tone = !tone; ap_tx_tones[nt++] = tone ? f_mark : f_space; ones = 0; }
+        }
+    }
+    for (int f = 0; f < 4 && nt + 8 < 1600; f++) {
+        uint8_t b = 0x7E;
+        for (int k = 0; k < 8; k++) {
+            if (!((b >> k) & 1)) tone = !tone;
+            ap_tx_tones[nt++] = tone ? f_mark : f_space;
+        }
+    }
+    radio_dig_tx_start(ap_tx_tones, nt, ap_hf_mode ? 3333u : 833u, 0x3800);
+    menu_ui_note(is_gps ? "TX APRS GPS Beacon!" : "TX APRS Home Beacon!");
+}
+
+static void on_ap_2m(lv_event_t *e)  { (void)e; ap_hf_mode = 0; radio_request(144800000u, RADIO_FM); }
+static void on_ap_30m(lv_event_t *e) { (void)e; ap_hf_mode = 1; radio_request(10147600u,  RADIO_USB); }
+
+void aprs_ui_open(lv_obj_t *parent)
+{
+    ap_open = 1; radio_want_audio = 1;
+    ap_hdr = ui_text(parent, &ui_font_semi_12, UI_AMBER, "APRS 1200/300");
+    lv_obj_set_pos(ap_hdr, 8, 20);
+    lv_obj_t *box = ui_box(parent, 8, 36, 464, 80);
+    ui_panel_style(box, 4, UI_BG1, UI_BG1, UI_EDGE);
+    ap_log_lbl = ui_text(box, &ui_font_semi_12, UI_FG, "Listening for AX.25 APRS packets (144.800 FM / 10.1476 USB)...");
+    lv_obj_set_pos(ap_log_lbl, 6, 4); lv_obj_set_width(ap_log_lbl, 452);
+    ap_st_lbl = ui_text(parent, &ui_font_semi_12, UI_CYAN, "");
+    lv_obj_set_pos(ap_st_lbl, 10, 120);
+    mk_small_btn(parent,   8, 138, 134, 25, "2m 144.800 (1200)", on_ap_2m);
+    mk_small_btn(parent, 148, 138, 134, 25, "30m 10.147 (300)", on_ap_30m);
+    mk_small_btn(parent, 288, 138, 184, 25, "TX GPS BEACON",    on_aprs_tx_beacon);
+}
+
+void aprs_ui_close(void) { ap_open = 0; ap_hdr = ap_log_lbl = ap_st_lbl = NULL; }
+
+void aprs_ui_update(void)
+{
+    if (!ap_open || !ap_hdr) return;
+    float lat, lon; int is_gps;
+    get_my_pos(&lat, &lon, &is_gps);
+    char h[72];
+    lv_snprintf(h, sizeof h, "%lu.%04lu MHz | %s | GPS:%s | PKT:%lu",
+                (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 100),
+                ap_hf_mode ? "300bd HF" : "1200bd VHF", is_gps ? "FIX" : "HOME",
+                (unsigned long)ap_pkt_cnt);
+    lv_label_set_text(ap_hdr, h);
+    if (ap_st_lbl) {
+        char grid[8]; gps_grid(grid);
+        char st[64];
+        lv_snprintf(st, sizeof st, "QTH: %s  |  %s",
+                    grid[0] ? grid : "WAIT GPS",
+                    radio_dig_tx_busy() ? "TRANSMITTING BEACON..." : "RX Ready");
+        lv_label_set_text(ap_st_lbl, st);
+    }
+    if (ap_log_lbl && ap_pkt_cnt > 0) {
+        char txt[APRS_LOG_N * 60]; txt[0] = 0;
+        for (int i = 0; i < APRS_LOG_N; i++) {
+            int idx = (ap_log_head + APRS_LOG_N - 1 - i) % APRS_LOG_N;
+            if (ap_logs[idx][0]) { m_strcat(txt, ap_logs[idx], sizeof txt); m_strcat(txt, "\n", sizeof txt); }
+        }
+        lv_label_set_text(ap_log_lbl, txt);
+    }
+}
+
+/* ============================================================================
+ * 3. CLEAN SNR-GATED CW AUTO-DECODER + NAVTEX / GMDSS DSC
+ * ============================================================================ */
+static lv_obj_t *cn_hdr, *cn_txt_lbl, *cn_lock_dot;
+static volatile int cn_open;
+static int cn_mode;                     /* 0: CW, 1: NAVTEX/DSC, 2: PSK31 */
+static char cn_buf[220];
+static int cn_len;
+
+static void cn_append(char c);
+
+/* BPSK31 (31.25 bd @ 1500 Hz) coherent differential demodulator + Varicode */
+static float psk_p, psk_i, psk_q, psk_pi, psk_pq, psk_sym_ph;
+static uint32_t psk_bits;
+static int psk_zeros;
+static uint32_t psk_tx_tones[600];
+
+static const struct { uint16_t v; char c; } varicode[] = {
+    {0x01,' '},{0x03,'e'},{0x05,'t'},{0x0B,'o'},{0x0D,'a'},{0x0F,'n'},
+    {0x15,'i'},{0x17,'s'},{0x1B,'r'},{0x1D,'h'},{0x1F,'l'},{0x2B,'d'},
+    {0x2D,'c'},{0x2F,'u'},{0x35,'m'},{0x37,'f'},{0x3B,'p'},{0x3D,'g'},
+    {0x3F,'w'},{0x55,'y'},{0x57,'b'},{0x5B,'v'},{0x5D,'k'},{0x5F,'x'},
+    {0x6B,'j'},{0x6D,'q'},{0x6F,'z'},{0x75,'E'},{0x77,'T'},{0x7B,'A'},
+    {0x7D,'O'},{0x7F,'I'},{0xAB,'N'},{0xAD,'S'},{0xAF,'R'},{0xB5,'H'},
+    {0xB7,'L'},{0xBB,'D'},{0xBD,'C'},{0xBF,'U'},{0xD5,'M'},{0xD7,'F'},
+    {0xDB,'P'},{0xDD,'G'},{0xDF,'W'},{0xEB,'Y'},{0xED,'B'},{0xEF,'V'},
+    {0xF5,'K'},{0xF7,'X'},{0xFB,'J'},{0xFD,'Q'},{0xFF,'Z'},
+    {0x155,'0'},{0x157,'1'},{0x15B,'2'},{0x15D,'3'},{0x15F,'4'},
+    {0x16B,'5'},{0x16D,'6'},{0x16F,'7'},{0x175,'8'},{0x177,'9'}
+};
+
+static void psk_sample(int16_t s)
+{
+    float x = (float)s * (1.0f / 32768.0f);
+    psk_p += 2.0f * PI_F * 1500.0f / FS_AUD;
+    if (psk_p > 2.0f * PI_F) psk_p -= 2.0f * PI_F;
+    psk_i = 0.985f * psk_i + 0.015f * x * cosf(psk_p);
+    psk_q = 0.985f * psk_q + 0.015f * x * sinf(psk_p);
+    psk_sym_ph += 31.25f / FS_AUD;
+    if (psk_sym_ph >= 1.0f) {
+        psk_sym_ph -= 1.0f;
+        float dot = psk_i * psk_pi + psk_q * psk_pq;
+        float pwr = psk_i * psk_i + psk_q * psk_q;
+        psk_pi = psk_i; psk_pq = psk_q;
+        if (pwr < 0.0003f) { psk_bits = 0; psk_zeros = 0; return; }
+        int bit = dot > 0.0f ? 1 : 0;   /* DBPSK: same phase = 1, 180 deg flip = 0 */
+        if (bit == 0) {
+            if (++psk_zeros == 2 && psk_bits > 0) {
+                uint16_t code = (uint16_t)(psk_bits >> 1);
+                for (int i = 0; i < (int)(sizeof varicode / sizeof varicode[0]); i++)
+                    if (varicode[i].v == code) { cn_append(varicode[i].c); break; }
+                psk_bits = 0;
+            } else {
+                psk_bits = (psk_bits << 1);
+            }
+        } else {
+            psk_zeros = 0;
+            psk_bits = (psk_bits << 1) | 1u;
+        }
+    }
+}
+
+static void on_cn_psk_tx(lv_event_t *e)
+{
+    (void)e;
+    if (radio_dig_tx_busy()) { radio_dig_tx_abort(); menu_ui_note("PSK TX stopped"); return; }
+    struct settings s; settings_get(&s);
+    const char *call = s.my_call[0] ? s.my_call : "N0CALL";
+    char msg[40];
+    lv_snprintf(msg, sizeof msg, "CQ CQ DE %s %s K ", call, call);
+
+    /* Encode Varicode bits into 31.25 bd phase-shift/BPSK tone sequence (sym_us = 32 ms) */
+    int n = 0;
+    for (int i = 0; i < 16; i++) psk_tx_tones[n++] = 1500000u; /* idle preamble */
+    for (int i = 0; msg[i] && n + 16 < 600; i++) {
+        uint16_t code = 0x01;
+        for (int k = 0; k < (int)(sizeof varicode / sizeof varicode[0]); k++)
+            if (varicode[k].c == msg[i]) { code = varicode[k].v; break; }
+        int msb = 10;
+        while (msb > 0 && !((code >> msb) & 1)) msb--;
+        for (int b = msb; b >= 0; b--)
+            psk_tx_tones[n++] = ((code >> b) & 1) ? 1500000u : 1515625u;
+        psk_tx_tones[n++] = 1515625u;
+        psk_tx_tones[n++] = 1515625u;   /* 00 char separator */
+    }
+    radio_dig_tx_start(psk_tx_tones, n, 32000u, 0x3800);
+    menu_ui_note("TX PSK31 CQ!");
+}
+
+static void on_cn_psk(lv_event_t *e)  { (void)e; cn_mode = 2; cn_len = 0; cn_buf[0] = 0; radio_request(14070000u, RADIO_USB); }
+
+/* CW Narrowband 700 Hz vs Broadband RMS SNR gate (blocks open-squelch noise!) */
+static float cw_p, cw_i, cw_q, cw_tone_p, cw_wide_p, cw_snr;
+static int cw_key, cw_dur, cw_dit = 1066; /* ~18 WPM */
+static char cw_sym[8];
+static int cw_slen;
+
+static const struct { const char *m; char c; } morse_tbl[] = {
+    {".-",'A'},{"-...",'B'},{"-.-.",'C'},{"-..",'D'},{".",'E'},{"..-.",'F'},
+    {"--.",'G'},{"....",'H'},{"..",'I'},{".---",'J'},{"-.-",'K'},{".-..",'L'},
+    {"--",'M'},{"-.",'N'},{"---",'O'},{".--.",'P'},{"--.-",'Q'},{".-.",'R'},
+    {"...",'S'},{"-",'T'},{"..-",'U'},{"...-",'V'},{".--",'W'},{"-..-",'X'},
+    {"-.--",'Y'},{"--..",'Z'},{"-----",'0'},{".----",'1'},{"..---",'2'},
+    {"...--",'3'},{"....-",'4'},{".....",'5'},{"-....",'6'},{"--...",'7'},
+    {"---..",'8'},{"----.",'9'},{"-..-.",'/'},{"..--..",'?'}
+};
+
+static void cn_append(char c)
+{
+    if (cn_len >= (int)sizeof(cn_buf) - 2) {
+        memmove(cn_buf, cn_buf + 40, cn_len - 40);
+        cn_len -= 40;
+    }
+    cn_buf[cn_len++] = c;
+    cn_buf[cn_len] = 0;
+}
+
+static void cw_flush_char(void)
+{
+    if (!cw_slen) return;
+    cw_sym[cw_slen] = 0;
+    for (int i = 0; i < (int)(sizeof morse_tbl / sizeof morse_tbl[0]); i++) {
+        if (!strcmp(morse_tbl[i].m, cw_sym)) {
+            cn_append(morse_tbl[i].c);
+            cw_slen = 0;
+            return;
+        }
+    }
+    /* Ignore invalid noise bursts instead of printing '*' garbage */
+    cw_slen = 0;
+}
+
+static void cw_sample(int16_t s)
+{
+    float x = (float)s * (1.0f / 32768.0f);
+    cw_p += 2.0f * PI_F * 700.0f / FS_AUD;
+    if (cw_p > 2.0f * PI_F) cw_p -= 2.0f * PI_F;
+
+    /* Tight narrowband I/Q (~60 Hz BW) vs broadband energy */
+    cw_i = 0.985f * cw_i + 0.015f * x * cosf(cw_p);
+    cw_q = 0.985f * cw_q + 0.015f * x * sinf(cw_p);
+    float tp = 4.0f * (cw_i * cw_i + cw_q * cw_q);
+    cw_tone_p = 0.95f * cw_tone_p + 0.05f * tp;
+    cw_wide_p = 0.99f * cw_wide_p + 0.01f * (x * x);
+
+    /* True narrowband-to-wideband SNR ratio + hysteresis: rejects white noise! */
+    float ratio = cw_tone_p / (cw_wide_p + 0.0004f);
+    cw_snr = 0.90f * cw_snr + 0.10f * ratio;
+
+    int k = cw_key ? (cw_snr > 0.28f && cw_tone_p > 0.0005f)
+                   : (cw_snr > 0.42f && cw_tone_p > 0.0012f);
+    cw_dur++;
+    if (k != cw_key && cw_dur >= 420) { /* >= 26 ms debounce */
+        if (cw_key) {
+            if (cw_dur < cw_dit * 2) {
+                cw_dit = (cw_dit * 7 + cw_dur) / 8;
+                if (cw_dit < 480) cw_dit = 480;   /* max ~40 WPM */
+                if (cw_dit > 2400) cw_dit = 2400; /* min ~8 WPM */
+                if (cw_slen < 7) cw_sym[cw_slen++] = '.';
+            } else if (cw_dur < cw_dit * 7) {
+                if (cw_slen < 7) cw_sym[cw_slen++] = '-';
+            }
+        } else {
+            if (cw_dur > cw_dit * 2) cw_flush_char();
+            if (cw_dur > cw_dit * 5 && cn_len > 0 && cn_buf[cn_len - 1] != ' ')
+                cn_append(' ');
+        }
+        cw_key = k;
+        cw_dur = 0;
+    }
+    if (!cw_key && cw_slen && cw_dur > cw_dit * 3)
+        cw_flush_char();
+}
+
+/* NAVTEX / SITOR-B 100 baud 170 Hz shift */
+static float nv_p1, nv_p2, nv_i1, nv_q1, nv_i2, nv_q2, nv_acc, nv_ph;
+static uint8_t nv_shift;
+static int nv_figs;
+
+static void navtex_decode_7bit(uint8_t c)
+{
+    int ones = 0;
+    for (int i = 0; i < 7; i++) ones += (c >> i) & 1;
+    if (ones != 4) return;
+    if (c == 0x5A) { nv_figs = 0; return; }
+    if (c == 0x36) { nv_figs = 1; return; }
+    if (c == 0x5C) { cn_append(' '); return; }
+    if (c == 0x78 || c == 0x6C) { cn_append('\n'); return; }
+    static const struct { uint8_t code; char l, f; } tbl[] = {
+        {0x47,'A','-'},{0x72,'B','?'},{0x1D,'C',':'},{0x53,'D','$'},{0x56,'E','3'},
+        {0x1B,'F','!'},{0x35,'G','&'},{0x69,'H','#'},{0x4D,'I','8'},{0x17,'J','\''},
+        {0x1E,'K','('},{0x65,'L',')'},{0x39,'M','.'},{0x59,'N',','},{0x71,'O','9'},
+        {0x2D,'P','0'},{0x2E,'Q','1'},{0x55,'R','4'},{0x4B,'S','\''},{0x74,'T','5'},
+        {0x4E,'U','7'},{0x3C,'V','='},{0x27,'W','2'},{0x3A,'X','/'},{0x2B,'Y','6'},
+        {0x63,'Z','+'}
+    };
+    for (int i = 0; i < (int)(sizeof tbl / sizeof tbl[0]); i++)
+        if (tbl[i].code == c) { cn_append(nv_figs ? tbl[i].f : tbl[i].l); return; }
+}
+
+static void navtex_sample(int16_t s)
+{
+    float x = (float)s * (1.0f / 32768.0f);
+    nv_p1 += 2.0f * PI_F * 1615.0f / FS_AUD;
+    nv_p2 += 2.0f * PI_F * 1785.0f / FS_AUD;
+    if (nv_p1 > 2.0f * PI_F) nv_p1 -= 2.0f * PI_F;
+    if (nv_p2 > 2.0f * PI_F) nv_p2 -= 2.0f * PI_F;
+    nv_i1 = 0.96f * nv_i1 + 0.04f * x * cosf(nv_p1);
+    nv_q1 = 0.96f * nv_q1 + 0.04f * x * sinf(nv_p1);
+    nv_i2 = 0.96f * nv_i2 + 0.04f * x * cosf(nv_p2);
+    nv_q2 = 0.96f * nv_q2 + 0.04f * x * sinf(nv_p2);
+    nv_acc += (nv_i1 * nv_i1 + nv_q1 * nv_q1) - (nv_i2 * nv_i2 + nv_q2 * nv_q2);
+    nv_ph += 100.0f / FS_AUD;
+    if (nv_ph >= 1.0f) {
+        nv_ph -= 1.0f;
+        int bit = nv_acc > 0.0f ? 1 : 0; nv_acc = 0.0f;
+        nv_shift = (uint8_t)(((nv_shift >> 1) | (bit << 6)) & 0x7F);
+        navtex_decode_7bit(nv_shift);
+    }
+}
+
+static void on_cn_cw(lv_event_t *e)   { (void)e; cn_mode = 0; cn_len = 0; cn_buf[0] = 0; }
+static void on_cn_518(lv_event_t *e)  { (void)e; cn_mode = 1; cn_len = 0; cn_buf[0] = 0; radio_request(518000u, RADIO_USB); }
+static void on_cn_dsc(lv_event_t *e)  { (void)e; cn_mode = 1; cn_len = 0; cn_buf[0] = 0; radio_request(2187500u, RADIO_USB); }
+
+void cwnav_ui_open(lv_obj_t *parent)
+{
+    cn_open = 1; radio_want_audio = 1;
+    cn_lock_dot = ui_box(parent, 8, 5, 10, 10);
+    lv_obj_set_style_radius(cn_lock_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(cn_lock_dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(cn_lock_dot, ui_c(0x304050), 0);
+
+    cn_hdr = ui_text(parent, &ui_font_semi_12, UI_AMBER, "CW AUTO (Scope above!)");
+    lv_obj_set_pos(cn_hdr, 22, 3);
+
+    lv_obj_t *box = ui_box(parent, 6, 19, 468, 28);
+    ui_panel_style(box, 3, UI_BG1, UI_BG1, UI_EDGE);
+    cn_txt_lbl = ui_text(box, &ui_font_semi_14, UI_FG, "Waiting for 700Hz CW carrier...");
+    lv_obj_set_pos(cn_txt_lbl, 6, 4); lv_obj_set_width(cn_txt_lbl, 456);
+
+    mk_small_btn(parent,   6, 50,  86, 22, "CW AUTO",    on_cn_cw);
+    mk_small_btn(parent,  96, 50,  86, 22, "PSK31 20m",  on_cn_psk);
+    mk_small_btn(parent, 186, 50,  86, 22, "TX PSK31",   on_cn_psk_tx);
+    mk_small_btn(parent, 276, 50,  96, 22, "NAVTEX 518", on_cn_518);
+    mk_small_btn(parent, 376, 50,  98, 22, "DSC 2187",   on_cn_dsc);
+}
+
+void cwnav_ui_close(void) { cn_open = 0; cn_hdr = cn_txt_lbl = cn_lock_dot = NULL; }
+
+void cwnav_ui_update(void)
+{
+    if (!cn_open || !cn_hdr) return;
+    int wpm = (1200 * 16) / (cw_dit > 200 ? cw_dit : 200);
+    char h[64];
+    if (!cn_mode) {
+        lv_snprintf(h, sizeof h, "%lu.%03lu MHz | CW AUTO ~%d WPM | %s",
+                    (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 1000),
+                    wpm, cw_key ? "TONE LOCK" : "SQUELCHED");
+        if (cn_lock_dot)
+            lv_obj_set_style_bg_color(cn_lock_dot, ui_c(cw_key ? 0x60DC8C : 0x304050), 0);
+    } else if (cn_mode == 2) {
+        lv_snprintf(h, sizeof h, "%lu.%03lu USB | PSK31 31.25bd @ 1500Hz | %s",
+                    (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 1000),
+                    radio_dig_tx_busy() ? "TX PSK31!" : "RX Ready");
+        if (cn_lock_dot)
+            lv_obj_set_style_bg_color(cn_lock_dot, ui_c(radio_dig_tx_busy() ? 0xFF5A5A : 0x40CEEC), 0);
+    } else {
+        lv_snprintf(h, sizeof h, "%lu.%03lu MHz | NAVTEX / GMDSS DSC 100bd",
+                    (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 1000));
+    }
+    lv_label_set_text(cn_hdr, h);
+    if (cn_txt_lbl && cn_len > 0)
+        lv_label_set_text(cn_txt_lbl, cn_buf);
+}
+
+void dig_modes_audio(int16_t s)
+{
+    if (ac_open) acars_sample(s);
+    if (ap_open) aprs_sample(s);
+    if (cn_open) {
+        if (cn_mode == 1)      navtex_sample(s);
+        else if (cn_mode == 2) psk_sample(s);
+        else                   cw_sample(s);
+    }
+}

@@ -34,6 +34,11 @@
 #include "gps.h"
 #include "refcal.h"
 #include "radio_ui.h"
+#include "splash.h"
+#include "pocsag_wefax.h"
+#include "dig_modes.h"
+#include "img_ws_modes.h"
+#include "mem_ui.h"
 #include "remote.h"
 #include "remote_task.h"
 #include "scope_rx.h"
@@ -155,7 +160,7 @@ static void gui_task(void *arg)
         dsp[i] = label(scr, 30, 168 + 18 * i, &lv_font_montserrat_14, C_GREY, "");
     fm = label(scr, 24, 236, &lv_font_montserrat_28, C_GREY, "");
     radio_ui_create();
-    radio_ui_show();                    /* the first frame is the radio's screen */
+    splash_show();                      /* WEFAX/POCSAG boot splash, then main screen */
 
     {
         uint32_t t = ticks();
@@ -227,6 +232,7 @@ static void gui_task(void *arg)
             }
             if (radio_ui_shown())
                 radio_ui_update();
+            splash_tick();
             if (radio.hz != fm_hz || radio.volume != fm_volume) {
                 fm_hz = radio.hz;
                 fm_volume = radio.volume;
@@ -401,6 +407,8 @@ static void card_ready(void)
     ui_cmd_started();
     call_log_load();
     wifi_file_load();
+    mem_file_load();
+    pic_file_load();
 }
 
 /* the remote task's turn, as the card's owner: ID lookups, the RX HISTORY */
@@ -409,8 +417,18 @@ static void card_poll(void)
     ids_poll();
     call_log_poll();
     wifi_file_poll();
+    mem_file_poll();
+    qso_log_poll();
 }
 
+
+static void audio_dispatch(int16_t s)
+{
+    web_audio_sample(s);
+    pocsag_wefax_audio(s);
+    dig_modes_audio(s);
+    img_ws_audio(s);
+}
 
 int main(void)
 {
@@ -433,7 +451,7 @@ int main(void)
     for (int i = 0; i < WEB_BROWSERS; i++)
         remote_add_link(&web_links[i]); /* and on the web page */
     web_set_input(ui_remote_input);
-    scope_audio_sample = web_audio_sample;  /* the receive audio for it */
+    scope_audio_sample = audio_dispatch;  /* web page + POCSAG/WEFAX audio */
     rds_start();                        /* WFM's RDS (modes/rds.c) */
     scope_rds_sample = rds_sample;
     remote_task_start(APP_NAME, info);

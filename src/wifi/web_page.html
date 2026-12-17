@@ -256,4 +256,84 @@ async function start(){
   };
 }
 start(); screen();
+
+// ---- Community Decoders & QRZ.com Logbook Bar
+(function(){
+  const bar=document.createElement('div');
+  bar.style.cssText='max-width:960px;margin:8px auto;padding:8px 10px;background:#101926;border:1px solid #26405c;border-radius:6px;font:12px system-ui,sans-serif;color:#dbe6f2;';
+  bar.innerHTML=`
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
+      <b style="color:#40ceec;">OPEN705 DECODERS:</b>
+      <button data-d="mem">MEMORY</button>
+      <button data-d="acars">ACARS</button>
+      <button data-d="aprs">APRS</button>
+      <button data-d="ft8">FT8/JS8</button>
+      <button data-d="sstv">SSTV</button>
+      <button data-d="pic">PICTURE</button>
+      <button data-d="wefax">WEFAX</button>
+      <button data-d="pocsag">POCSAG</button>
+      <button data-d="cw">CW/NAV</button>
+      <span style="color:#8ca6c0;font-size:11px;">(Opens on live IC-705 display above)</span>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+      <b style="color:#ffb840;">QRZ.COM LOGBOOK:</b>
+      <input id="qrzKey" type="password" placeholder="QRZ Logbook API Key" style="background:#08101a;color:#fff;border:1px solid #355070;padding:3px 6px;border-radius:4px;width:190px;">
+      <button id="btnLoadAdi">Load ADIF</button>
+      <button id="btnDlAdi">Download .ADI</button>
+      <button id="btnSendQrz">Upload to QRZ</button>
+      <span id="qrzSt" style="color:#60dc8c;font-size:11px;"></span>
+    </div>
+    <pre id="adiBox" style="display:none;max-height:110px;overflow:auto;background:#08101a;border:1px solid #22354a;padding:6px;margin:6px 0 0;font-size:11px;color:#9fd3ff;"></pre>
+  `;
+  document.body.appendChild(bar);
+  const kEl=bar.querySelector('#qrzKey'), stEl=bar.querySelector('#qrzSt'), box=bar.querySelector('#adiBox');
+  kEl.value=localStorage.getItem('qrz_api_key')||'';
+  kEl.onchange=()=>localStorage.setItem('qrz_api_key',kEl.value.trim());
+
+  // Tap MENU -> Page 2 tile coordinates (480x272)
+  const tiles={
+    mem:[1,48,155], acars:[2,48,80], aprs:[2,144,80], ft8:[2,240,80], sstv:[2,336,80],
+    pic:[2,432,80], wefax:[2,48,155], pocsag:[2,144,155], cw:[2,240,155]
+  };
+  bar.querySelectorAll('button[data-d]').forEach(b=>b.onclick=async()=>{
+    const [pg,x,y]=tiles[b.dataset.d];
+    const send=l=>fetch('/ui?s='+sid+'&t='+tok+'&p='+encodeURIComponent(pw),{method:'POST',body:l+'\n'});
+    await send('key MENU 1'); await sleep(80); await send('key MENU 0'); await sleep(180);
+    if(pg===2){ await send('key MENU 1'); await sleep(80); await send('key MENU 0'); await sleep(180); }
+    await send('touch down '+x+' '+y); await sleep(80); await send('touch up '+x+' '+y);
+  });
+
+  async function fetchAdi(){
+    const r=await fetch('/qsolog.adi?p='+encodeURIComponent(pw));
+    const t=await r.text(); box.textContent=t; box.style.display='block';
+    stEl.textContent='Loaded '+t.length+' bytes from IC-705';
+    return t;
+  }
+  bar.querySelector('#btnLoadAdi').onclick=fetchAdi;
+  bar.querySelector('#btnDlAdi').onclick=async()=>{
+    const t=await fetchAdi();
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(new Blob([t],{type:'text/plain'}));
+    a.download='IC705_QSOLOG.adi'; a.click();
+  };
+  bar.querySelector('#btnSendQrz').onclick=async()=>{
+    const key=kEl.value.trim();
+    if(!key){stEl.textContent='Enter QRZ Logbook API Key first!';return;}
+    const t=await fetchAdi();
+    const recs=t.split(/<EOR>/i).map(s=>s.trim()).filter(s=>s.includes('<CALL:'));
+    if(!recs.length){stEl.textContent='No QSOs in log yet.';return;}
+    let ok=0;
+    for(const r of recs){
+      try{
+        const resp=await fetch('https://logbook.qrz.com/api',{
+          method:'POST', mode:'no-cors',
+          headers:{'Content-Type':'application/x-www-form-urlencoded'},
+          body:'KEY='+encodeURIComponent(key)+'&ACTION=INSERT&ADIF='+encodeURIComponent(r+'<EOR>')
+        });
+        ok++;
+      }catch(e){}
+    }
+    stEl.textContent='Sent '+ok+' QSO(s) to QRZ.com Logbook!';
+  };
+})();
 </script></body></html>

@@ -64,6 +64,7 @@
 #define AUDIO_BACK 1600                 /* a new listener starts 100 ms back */
 
 extern const char web_page[], web_page_end[];
+extern const char *qso_log_get_adif(uint32_t *out_len);
 
 enum conn_state {
     C_FREE,
@@ -608,6 +609,16 @@ static void serve(struct conn *c, char *body, int body_len)
         c->body = B_PAGE;
         c->src = (const uint8_t *)web_page;
         c->src_left = web_page_end - web_page;
+        return;
+    }
+    if (!strcmp(path, "/qsolog.adi")) {
+        uint32_t n = 0;
+        const char *adif = qso_log_get_adif(&n);
+        if (!n) n = (uint32_t)strlen(adif);
+        reply_start(c, "200 OK", "text/plain; charset=utf-8", (int)n);
+        c->body = B_PAGE;
+        c->src = (const uint8_t *)adif;
+        c->src_left = n;
         return;
     }
     if (password[0] && (!param(q, "p", pass, sizeof pass) || strcmp(pass, password))) {

@@ -314,6 +314,12 @@ static void command(int w)
     bt_gain = (float)(w & 0xFFFF) * (1.0f / 256.0f);
   else if (top == 0x77)
     audio_out = w & 3;          /* ours: speaker, Bluetooth, both */
+  else if (top == 0x70)
+    tx_tone_mhz(w);             /* ours: phase-continuous TX tone in 0.001 Hz (tx.h) */
+  else if (top == 0x71) {
+    tx_ctcss(w);                /* ours: FM CTCSS tone in 0.1 Hz (tx.h) */
+    nfm_tsql(w);                /* bit 16: FM RX TSQL squelch (nfm.c) */
+  }
   else if (top == 0x72)
     fcal_command(w);            /* ours: the calibration's IQ (fcal.c) */
   else if (top == 0x73)

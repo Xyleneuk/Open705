@@ -33,6 +33,9 @@
 #include "ambe.h"
 #include "settings.h"
 
+/* Optional D-STAR Picture / SSDV slow-data injector (img_ws_modes.c) */
+extern int dstar_pic_slow_data(uint8_t out[3], uint32_t frame);
+
 #define RATE LINK_RATE
 #define CALL_TIMEOUT (300 * (RATE / 1000))     /* samples: 15 frames (dstar_radio.c's) */
 
@@ -219,7 +222,8 @@ static void voice_frame(void)
         memcpy(f, silence, 9);
         dstar_stats.underruns++;
     }
-    dstar_tx_slow_data(header, "", frames, &f[9]);
+    if (!dstar_pic_slow_data(&f[9], frames))
+        dstar_tx_slow_data(header, "", frames, &f[9]);
     dstar_bits_of(f, 12, bits);
     bit_n = DSTAR_FRAME_BITS;
     bit_i = 0;

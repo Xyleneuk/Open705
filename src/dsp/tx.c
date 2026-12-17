@@ -78,6 +78,8 @@ static float dev;               /* FM's deviation, turns a sample at a = 1 */
 static int force;               /* tx_force(): a digital mode's transmitter in any mode */
 static float dv_sign = 1.0f;    /* tx_force() bit 8: the digital modes' frequency inverted */
 static int dv;                  /* a digital voice mode transmits */
+static struct nco ctcss_nco;    /* FM CTCSS sub-audible tone */
+static int ctcss_on;            /* 1: mix ctcss_nco into FM deviation */
 
 void tx_test(int w)
 {
@@ -100,6 +102,29 @@ void tx_tone(int w)
   if (w & 0x800000)
     w -= 0x1000000;
   nco_set(&tone_a, (float)w);
+}
+
+void tx_tone_mhz(int w)
+{
+  float hz = (float)(w & 0xFFFFFF) * 0.001f;
+  float a = 2.0f * PI * hz / FS;
+
+  tone_a.dc = cos_(a);
+  tone_a.ds = sin_(a);
+  if (tone_a.c == 0.0f && tone_a.s == 0.0f)
+    tone_a.c = 1.0f;
+}
+
+void tx_ctcss(int w)
+{
+  int dhz = w & 0xFFFF;
+
+  if (dhz > 0) {
+    nco_set(&ctcss_nco, (float)dhz * 0.1f);
+    ctcss_on = 1;
+  } else {
+    ctcss_on = 0;
+  }
 }
 
 /* The set-up for @mode, at the start of a transmission */
@@ -186,7 +211,12 @@ void tx_frame(int on, int mode, float mic, float *si, float *sq)
       p = 1.0f;
     if (p < -1.0f)
       p = -1.0f;
-    fm_phase(dev * lp_run(&lp_a, p), &zi, &zq);
+    p = lp_run(&lp_a, p);
+    if (ctcss_on) {
+      nco_step(&ctcss_nco);
+      p = 0.85f * p + 0.14f * ctcss_nco.c;
+    }
+    fm_phase(dev * p, &zi, &zq);
     break;
   case RX_AM:
     zi = 0.5f * PEAK * (1.0f + lp_run(&lp_a, a));

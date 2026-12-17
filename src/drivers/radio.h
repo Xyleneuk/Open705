@@ -88,6 +88,10 @@ void radio_sub_resend(void);            /* the frequency to FP_* again (a new FP
 /* what other tasks ask for; radio_poll() (the RSPI3 owner) does it */
 extern volatile uint32_t radio_want_hz;
 extern volatile int radio_want_mode;    /* -1: the mode it is in */
+extern volatile int32_t radio_tx_offset_hz; /* signed TX offset in Hz (0 = simplex) */
+extern volatile int radio_tx_ctcss_dhz;     /* FM TX CTCSS in 0.1 Hz (e.g. 1035 = 103.5 Hz, 0 = off) */
+extern volatile int radio_tx_tsql;          /* 0: TX-only TONE, 1: TX+RX TSQL */
+extern volatile int radio_want_ctcss_apply; /* 1: push 0x71 word on next poll */
 extern volatile unsigned radio_want_seq;
 void radio_request(uint32_t hz, int mode);  /* any task; -1: keep the mode */
 extern volatile int radio_want_volume;
@@ -214,5 +218,12 @@ extern volatile int radio_tx_swr;
 /* the reference oscillator's trim, 0..0x1FF (radio.c, REFV) */
 extern int radio_ref;
 void radio_ref_trim(int v);
+
+/* Phase-continuous digital tone TX sequencer (APRS, SSTV, FT8/FT4, JS8Call).
+ * tones_mhz[i] = tone frequency in 0.001 Hz (e.g. 1500000 = 1500.000 Hz),
+ * sym_us = duration per symbol in microseconds, level = 0x1000..0x6000. */
+int radio_dig_tx_start(const uint32_t *tones_mhz, int n_tones, uint32_t sym_us, uint16_t level);
+void radio_dig_tx_abort(void);
+int radio_dig_tx_busy(void);
 
 #endif

@@ -1,0 +1,30 @@
+# Open705 — Chertsey Radio Club Community Fork
+
+> **Huge thanks and full credit to [VA3BPF](https://github.com/va3bpf/Open705)** for creating **Open705** — the open-source IC-705 firmware, SHARC ADSP-21478 toolchain, ARM Cortex-A9 RTOS, LVGL UI, and digital voice stack that make all of this possible!
+
+> **Disclaimer:** This is an **experimental community fork** provided **AS-IS**, with **no warranty, no guarantee, and no liability** of any kind. Use at your own risk and always operate within your local amateur radio licence conditions.
+
+## Getting Started (Personalising on Your Radio)
+No personal callsign or local repeaters are hardcoded in this branch:
+1. Open **`MENU → SET → My Station`** to enter your own callsign, D-STAR note, and DMR / P25 / NXDN IDs.
+2. Open **`MENU → Page 1 → MEMORY`** to tune, add, edit, or delete up to **128 channels** (persisted to `\IC-705\MEMS.BIN` on your SD card), including TX offset, FM `TONE` / `TSQL` + CTCSS, D-STAR (`RPT1`/`RPT2`/`UR`), and DMR (`TG`/`CC`/`TS`).
+3. Drop `.JPG` or `.BIN` images (up to 8 KB) into **`\IC-705\Picture\`** on your SD card to scroll and send them via D-STAR Picture / SSDV.
+
+## Community Additions Built on Open705 v0.4.0
+- **SHARC DSP (`DSPPROG.BIN`):**
+  - Programmable FM **CTCSS TX (`0x71`)** and noise-ratio-gated **FM TSQL RX** (`nfm.c`).
+  - Phase-continuous millihertz **TX NCO (`0x70`)** for digital modes (`tx.c`).
+- **128-Channel Programmable Memory & Repeater Bank (`MENU → Page 1 → MEMORY`):**
+  - On-radio `EDIT CH`, `ADD NEW`, `GRAB VFO`, `DELETE`, FM `OFF / TONE / TSQL` + CTCSS, duplex offsets, D-STAR and DMR fields, persisted in `\IC-705\MEMS.BIN`.
+- **Docked Digital & Image Apps (`MENU → Page 2`, docked right below the main frequency display):**
+  - **ACARS + Live GPS Radar:** 2400 bd AM-MSK decoder, GPS-centered range rings (`50/150/300 km`), country flags, airline lookup, and tap-for-message-history.
+  - **APRS (1200 bd VHF / 300 bd HF):** AX.25 RX decoder + live GPS TX Beacon.
+  - **FT8 / FT4 / JS8Call:** Slot A/B selector, UTC progress bar, country-flag decode rows, TX CQ / Auto-QSO, and **automatic ADIF QSO logging** to `\IC-705\QSOLOG.ADI`.
+  - **SSTV RX & TX:** Side-by-side live RX canvas + scrollable TX test card preview, 6 modes (`Robot 36`, `Martin M1/M2`, `Scottie S1/S2`, `PD 120`), and 1900 Hz VIS leader auto-start.
+  - **D-STAR Picture / SSDV:** Side-by-side RX/TX preview with `< PREV` / `NEXT >` scrolling over `\IC-705\Picture\`.
+  - **CW Auto-Decoder / PSK31 RX & TX / NAVTEX & GMDSS DSC:** Slim bottom dock directly underneath the **live Band Scope**, with narrowband-vs-wideband SNR gating on CW.
+  - **HF WEFAX (120 LPM)** & **POCSAG (DAPNET)**.
+- **Quality of Life & External Web UI:**
+  - AF volume knob works inside every menu and decoder screen.
+  - Main dial live-tunes while inside decoder screens.
+  - External Wi-Fi web UI adds one-click decoder shortcuts, `/qsolog.adi` download, and **QRZ.com Logbook API** upload (API key stored locally in your browser).
