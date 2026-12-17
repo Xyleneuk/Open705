@@ -1,6 +1,6 @@
 # Open705 — Chertsey Radio Club Community Fork
 
-![Live ACARS + GPS Radar on IC-705E](docs/images/acars_radar_live.png)
+![Open705 Community Fork Modes Showcase on IC-705E](docs/images/open705_modes_showcase.png)
 
 > **Huge thanks and full credit to [VA3BPF](https://github.com/va3bpf/Open705)** for creating **Open705** — the open-source IC-705 firmware, SHARC ADSP-21478 toolchain, ARM Cortex-A9 RTOS, LVGL UI, and digital voice stack that make all of this possible!
 
