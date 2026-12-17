@@ -1,4 +1,44 @@
-# Open705 — Icom IC-705 开源固件
+# Open705 — Chertsey Radio Club Community Fork
+
+[Upstream English README](README.en.md) · [Community Fork Details](COMMUNITY_FORK.md) · [Upstream Open705 by VA3BPF](https://github.com/va3bpf/Open705)
+
+> **Huge thanks and full credit to [VA3BPF](https://github.com/va3bpf/Open705)** for creating **Open705** — the open-source Icom IC-705 firmware, SHARC ADSP-21478 DSP toolchain, ARM Cortex-A9 RTOS, Wi-Fi console/web UI, and digital voice stack that make all of this possible!
+>
+> **Disclaimer:** This is an **experimental community fork** provided **AS-IS**, with **no warranty, no guarantee, and no liability** of any kind. It boots from the microSD card and leaves your stock Icom firmware untouched. Use at your own risk and always operate within your local amateur radio licence conditions.
+
+<p align="center">
+  <img src="docs/images/open705_modes_showcase.png" width="760" alt="Open705 Community Fork All Modes Showcase on Icom IC-705">
+</p>
+
+## What's Added in This Community Fork
+- **VHF ACARS + Live GPS-Centered Radar:** Real 2400 bd AM-MSK ARINC 618 decoder (1800 Hz mixer, 1100 Hz Butterworth LPF, 4-phase slicer, exact CRC-16-Kermit), 50/150/300 km GPS radar rings, country flags & airport tower icon, strict MSN + Flight ID extraction, human-readable ARINC 620 / ATC CPDLC translation, and tap-for-message-history.
+- **Real 174-bit LDPC FT8 / FT4 / JS8Call:** Powered by MIT-licensed [kgoba/ft8_lib](https://github.com/kgoba/ft8_lib) on a dedicated FreeRTOS task with NEON FPU KissFFT waterfall, UTC Slot A/B bar, country flags, TX CQ / Auto-QSO, and automatic ADIF logging to `\IC-705\QSOLOG.ADI`.
+- **128-Channel Programmable Memory & Repeater Bank (`MENU → MEMORY`):** On-radio `EDIT CH`, `ADD NEW`, `GRAB VFO`, `DELETE`, FM `OFF / TONE / TSQL` + programmable CTCSS, duplex offsets, D-STAR (`RPT1`/`RPT2`/`UR`), and DMR (`TG`/`CC`/`TS`), persisted in `\IC-705\MEMS.BIN`.
+- **SHARC DSP Enhancements (`DSPPROG.BIN`):** Programmable FM **CTCSS TX (`0x71`)**, noise-ratio-gated **FM TSQL RX**, and phase-continuous millihertz **TX NCO (`0x70`)** for digital modes.
+- **Docked Digital & Image Modes (`MENU → Page 2`):** **APRS** (1200 bd VHF / 300 bd HF RX + GPS TX Beacon), **SSTV RX & TX** (side-by-side preview + 1900 Hz VIS auto-start), **D-STAR Picture / SSDV**, **CW Auto-Decoder**, **PSK31 RX & TX**, **RTTY 50 bd 425 Hz Weather + WMO FM-12 SYNOP plain-English decoder**, **518 kHz NAVTEX**, **HF WEFAX (120 LPM)**, and **POCSAG**.
+- **Wi-Fi Web UI & Quality of Life:** One-click decoder bar, `/qsolog.adi` export + **QRZ.com Logbook API** uploader, AF volume works in every menu, MAIN dial live-tunes in every decoder, Bluetooth OFF by default at boot to save battery.
+
+<p align="center">
+  <img src="docs/images/acars_radar_live.png" width="420" alt="Live ACARS GPS Radar on IC-705">
+  <img src="docs/images/acars_sg_history.png" width="420" alt="Live ACARS Message History Popup on IC-705">
+</p>
+
+## Personalising on Your Radio
+No personal callsign, Wi-Fi password, or local repeaters are hardcoded in this repository:
+1. Open **`MENU → SET → My Station`** to enter your callsign and digital voice IDs.
+2. Open **`MENU → Page 1 → MEMORY`** to program your local repeaters and channels.
+3. Drop `.JPG` or `.BIN` images (up to 8 KB) into **`\IC-705\Picture\`** on your SD card for D-STAR Picture / SSDV.
+
+## Building from Source
+Clone the MIT-licensed FT8/FT4 library into `src/third_party/ft8_lib` (gitignored by upstream) before compiling:
+```bash
+git clone https://github.com/kgoba/ft8_lib src/third_party/ft8_lib
+```
+See [COMMUNITY_FORK.md](COMMUNITY_FORK.md) and [README.en.md](README.en.md) for full build, SHARC DSP, and SD card installation instructions.
+
+---
+
+# Open705 — Icom IC-705 开源固件 (Upstream README)
 
 [English](README.en.md) · **[安装手册](docs/install.zh.md)** · [支持这个项目](#支持这个项目)
 
