@@ -145,11 +145,13 @@ static struct acars_ac ac_list[ACARS_MAX_AC];
 static int ac_count, ac_sel_hist = -1;
 static uint32_t ac_msg_cnt;
 
-/* 2400 bd ARINC 618 MSK demodulator (1800 Hz baseband FM discriminator +
- * 7-sample matched filter + dual direct/NRZI sync + strict odd-parity check) */
-static float ac_ph, ac_i, ac_q, ac_pi, ac_pq, ac_sym_phase;
+/* 2400 bd ARINC 618 MSK demodulator (1800 Hz baseband + 2-pole 1100 Hz Butterworth LPF +
+ * FM discriminator + 7-sample matched filter + dual direct/NRZI sync + odd-parity check) */
+static float ac_ph, ac_ix1, ac_ix2, ac_iy1, ac_iy2, ac_qx1, ac_qx2, ac_qy1, ac_qy2;
+static float ac_pi, ac_pq, ac_sym_phase, ac_sig_lvl;
 static float ac_d_hist[7];
 static int ac_d_idx, ac_prev_s;
+static uint32_t ac_syn_cnt;
 struct ac_dec {
     uint32_t shift;
     int in_frame, bit_cnt, byte_idx, bad_par, prev_tone;
@@ -179,6 +181,7 @@ static void acars_feed_bit(struct ac_dec *d, int bit)
             d->byte_idx = 0;
             d->bad_par = 0;
             d->cur_byte = 0;
+            ac_syn_cnt++;
         }
         return;
     }
@@ -317,21 +320,28 @@ static void acars_handle_frame(const char *buf, int len)
 
 static void acars_sample(int16_t s)
 {
-    /* Mix 16 kHz audio down by 1800 Hz carrier -> baseband +-600 Hz MSK */
+    /* 2-pole Butterworth LPF @ fc = 1100 Hz, fs = 16000 Hz (kills 3600 Hz mixer image!) */
+    static const float b0 = 0.035424f, b1 = 0.070848f, b2 = 0.035424f;
+    static const float a1 = -1.400898f, a2 = 0.542594f;
+
     float x = (float)s * (1.0f / 32768.0f);
+    ac_sig_lvl = 0.992f * ac_sig_lvl + 0.008f * fabsf(x);
+
     ac_ph += 2.0f * PI_F * 1800.0f / FS_AUD;
     if (ac_ph > 2.0f * PI_F) ac_ph -= 2.0f * PI_F;
 
     float ci = x * cosf(ac_ph);
     float cq = -x * sinf(ac_ph);
-    /* Fast 1-pole LPF (~1200 Hz) to remove 2*1800=3600 Hz image */
-    ac_i = 0.55f * ac_i + 0.45f * ci;
-    ac_q = 0.55f * ac_q + 0.45f * cq;
+
+    float i = b0 * ci + b1 * ac_ix1 + b2 * ac_ix2 - a1 * ac_iy1 - a2 * ac_iy2;
+    ac_ix2 = ac_ix1; ac_ix1 = ci; ac_iy2 = ac_iy1; ac_iy1 = i;
+    float q = b0 * cq + b1 * ac_qx1 + b2 * ac_qx2 - a1 * ac_qy1 - a2 * ac_qy2;
+    ac_qx2 = ac_qx1; ac_qx1 = cq; ac_qy2 = ac_qy1; ac_qy1 = q;
 
     /* Baseband FM discriminator: + for 2400 Hz (+600 Hz), - for 1200 Hz (-600 Hz) */
-    float dphi = ac_q * ac_pi - ac_i * ac_pq;
-    ac_pi = ac_i;
-    ac_pq = ac_q;
+    float dphi = q * ac_pi - i * ac_pq;
+    ac_pi = i;
+    ac_pq = q;
 
     /* 7-sample (1 bit @ 2400 bd / 16 kHz) matched moving-average filter */
     ac_d_hist[ac_d_idx] = dphi;
@@ -410,8 +420,8 @@ static void radar_redraw(void)
     if (ac_canvas) lv_obj_invalidate(ac_canvas);
 }
 
-static void on_ac_tune1(lv_event_t *e) { (void)e; radio_request(131525000u, RADIO_AM); }
-static void on_ac_tune2(lv_event_t *e) { (void)e; radio_request(131725000u, RADIO_AM); }
+static void on_ac_tune1(lv_event_t *e) { (void)e; radio_want_filter = 0; radio_request(131525000u, RADIO_AM); }
+static void on_ac_tune2(lv_event_t *e) { (void)e; radio_want_filter = 0; radio_request(131725000u, RADIO_AM); }
 static void on_ac_rng(lv_event_t *e)
 {
     (void)e;
@@ -513,11 +523,11 @@ void acars_ui_update(void)
     if (!ac_open || !ac_hdr) return;
     float lat, lon; int is_gps;
     get_my_pos(&lat, &lon, &is_gps);
+    int sig = (int)(ac_sig_lvl * 300.0f); if (sig > 99) sig = 99;
     char h[72];
-    lv_snprintf(h, sizeof h, "%lu.%03lu AM | GPS:%s | AC:%d | MSG:%lu (Tap plane)",
-                (unsigned long)(radio.hz / 1000000),
-                (unsigned long)(radio.hz % 1000000 / 1000),
-                is_gps ? "FIX" : "HOME", ac_count, (unsigned long)ac_msg_cnt);
+    lv_snprintf(h, sizeof h, "SIG:%02d%% SYN:%lu | GPS:%s | AC:%d | MSG:%lu",
+                sig, (unsigned long)ac_syn_cnt,
+                is_gps ? "FIX" : "WAIT", ac_count, (unsigned long)ac_msg_cnt);
     lv_label_set_text(ac_hdr, h);
     if (ac_rng_lbl) {
         char r[16]; lv_snprintf(r, sizeof r, "%dkm", ac_range_km);
