@@ -67,6 +67,10 @@ static void mk_small_btn(lv_obj_t *p, int x, int y, int w, int h, const char *t,
 struct ac_ctry { const char *pfx; const char *cc; uint32_t c1, c2, c3; };
 static const struct ac_ctry ac_ctries[] = {
     { "G-",  "UK", 0x012169, 0xFFFFFF, 0xC8102E },
+    { "LHR", "UK", 0x012169, 0xFFFFFF, 0xC8102E },
+    { "LGW", "UK", 0x012169, 0xFFFFFF, 0xC8102E },
+    { "STN", "UK", 0x012169, 0xFFFFFF, 0xC8102E },
+    { "LTN", "UK", 0x012169, 0xFFFFFF, 0xC8102E },
     { "EI-", "IE", 0x169B62, 0xFFFFFF, 0xFF883E },
     { "N",   "US", 0x3C3B6E, 0xFFFFFF, 0xB22234 },
     { "D-",  "DE", 0x111111, 0xDD0000, 0xFFCE00 },
@@ -77,7 +81,20 @@ static const struct ac_ctry ac_ctries[] = {
     { "OO-", "BE", 0x111111, 0xFDDA24, 0xEF3340 },
     { "I-",  "IT", 0x009246, 0xFFFFFF, 0xCE2B37 },
     { "C-",  "CA", 0xFF0000, 0xFFFFFF, 0xFF0000 },
+    { "9V-", "SG", 0xEF3340, 0xFFFFFF, 0xFFFFFF },
+    { "A6-", "AE", 0x00732F, 0xFFFFFF, 0xFF0000 },
+    { "A7-", "QA", 0xFFFFFF, 0x8D1B3D, 0x8D1B3D },
+    { "TC-", "TR", 0xE30A17, 0xFFFFFF, 0xE30A17 },
+    { "VH-", "AU", 0x00008B, 0xFFFFFF, 0xFF0000 },
+    { "B-",  "CN", 0xDE2910, 0xFFDE00, 0xDE2910 },
+    { "HL",  "KR", 0xFFFFFF, 0xCD2E3A, 0x0047A0 },
     { "JA",  "JP", 0xFFFFFF, 0xBC002D, 0xFFFFFF },
+    { "TF-", "IS", 0x02529C, 0xFFFFFF, 0xDC1E35 },
+    { "CS-", "PT", 0x006600, 0xFF0000, 0xFFCC00 },
+    { "OH-", "FI", 0xFFFFFF, 0x003580, 0xFFFFFF },
+    { "SX-", "GR", 0x0D5EAF, 0xFFFFFF, 0x0D5EAF },
+    { "4X-", "IL", 0x0038B8, 0xFFFFFF, 0x0038B8 },
+    { "VT-", "IN", 0xFF9933, 0xFFFFFF, 0x138808 },
     { "SE-", "SE", 0x006AA7, 0xFECC00, 0x006AA7 },
     { "LN-", "NO", 0xBA0C2F, 0xFFFFFF, 0x00205B },
     { "OY-", "DK", 0xC60C30, 0xFFFFFF, 0xC60C30 },
@@ -95,21 +112,41 @@ static const struct ac_ctry *lookup_ac_ctry(const char *reg)
     return NULL;
 }
 
-static const char *lookup_airline(const char *flt)
+static const char *lookup_airline(const char *flt, const char *reg)
 {
     static const struct { const char *c; const char *n; } al[] = {
-        {"BAW","British Airways"},{"BA","British Airways"},{"EZY","easyJet"},
-        {"RYR","Ryanair"},{"DLH","Lufthansa"},{"AFR","Air France"},{"KLM","KLM"},
-        {"VIR","Virgin Atlantic"},{"UAL","United"},{"AAL","American"},{"DAL","Delta"},
-        {"EIN","Aer Lingus"},{"SWR","Swiss"},{"IBE","Iberia"},{"SAS","SAS"},
-        {"UAE","Emirates"},{"QTR","Qatar"},{"SIA","Singapore"},{"ACA","Air Canada"},
+        {"BAW","British Airways"},{"BA","British Airways"},{"SHT","BA Shuttle"},
+        {"CFE","BA CityFlyer"},{"EFW","BA Euroflyer"},{"EZY","easyJet"},
+        {"U2","easyJet"},{"RYR","Ryanair"},{"FR","Ryanair"},{"DLH","Lufthansa"},
+        {"LH","Lufthansa"},{"AFR","Air France"},{"AF","Air France"},{"KLM","KLM"},
+        {"KL","KLM"},{"VIR","Virgin Atlantic"},{"VS","Virgin Atlantic"},
+        {"UAL","United"},{"UA","United"},{"AAL","American"},{"AA","American"},
+        {"DAL","Delta"},{"DL","Delta"},{"EIN","Aer Lingus"},{"EI","Aer Lingus"},
+        {"SWR","Swiss"},{"LX","Swiss"},{"IBE","Iberia"},{"IB","Iberia"},
+        {"SAS","SAS"},{"SK","SAS"},{"UAE","Emirates"},{"EK","Emirates"},
+        {"QTR","Qatar"},{"QR","Qatar"},{"SIA","Singapore Air"},{"SQ","Singapore Air"},
+        {"ETD","Etihad"},{"EY","Etihad"},{"THY","Turkish Air"},{"TK","Turkish Air"},
+        {"ACA","Air Canada"},{"AC","Air Canada"},{"QFA","Qantas"},{"QF","Qantas"},
+        {"CPA","Cathay Pacific"},{"CX","Cathay Pacific"},{"JAL","Japan Air"},
+        {"ANA","All Nippon"},{"FIN","Finnair"},{"AY","Finnair"},{"TAP","TAP Portugal"},
         {"LOG","Loganair"},{"EXS","Jet2"},{"TOM","TUI"},{"WZZ","Wizz Air"}
     };
-    for (int i = 0; i < (int)(sizeof al / sizeof al[0]); i++) {
-        size_t n = strlen(al[i].c);
-        if (!memcmp(flt, al[i].c, n)) return al[i].n;
+    if (strlen(reg) >= 4 && !memcmp(reg + strlen(reg) - 4, "-GND", 4)) return "Ground Station";
+    if (flt && flt[0]) {
+        for (int i = 0; i < (int)(sizeof al / sizeof al[0]); i++) {
+            size_t n = strlen(al[i].c);
+            if (!memcmp(flt, al[i].c, n)) return al[i].n;
+        }
     }
-    return "Aircraft";
+    if (!memcmp(reg, "9V-SF", 5)) return "Singapore Cargo";
+    if (!memcmp(reg, "9V-", 3))   return "Singapore Air";
+    if (!memcmp(reg, "G-EU", 4) || !memcmp(reg, "G-XW", 4) || !memcmp(reg, "G-ZB", 4) ||
+        !memcmp(reg, "G-ST", 4) || !memcmp(reg, "G-YM", 4) || !memcmp(reg, "G-VI", 4) ||
+        !memcmp(reg, "G-TT", 4) || !memcmp(reg, "G-NE", 4) || !memcmp(reg, "G-XL", 4) ||
+        !memcmp(reg, "G-RA", 4))  return "British Airways";
+    if (!memcmp(reg, "G-EZ", 4) || !memcmp(reg, "G-UZ", 4)) return "easyJet";
+    if (!memcmp(reg, "G-V", 3))   return "Virgin Atlantic";
+    return "ACARS VHF";
 }
 
 /* ============================================================================
@@ -277,11 +314,14 @@ static void acars_handle_frame(const char *buf, int len)
         }
     }
 
-    /* Extract optional flight ID if present after label */
+    /* ARINC 618 downlink flight ID (6 chars after msg-seq at offset 17..22) */
     int fj = 0;
-    for (int i = 10; i < 16 && i < len && fj < 7; i++)
-        if ((buf[i] >= 'A' && buf[i] <= 'Z') || (buf[i] >= '0' && buf[i] <= '9'))
-            flt[fj++] = buf[i];
+    if (len >= 23 && !(buf[9] == 'S' && buf[10] == 'Q') &&
+        buf[17] >= 'A' && buf[17] <= 'Z' && buf[18] >= 'A' && buf[18] <= 'Z') {
+        for (int i = 17; i < 23 && i < len && fj < 7; i++)
+            if ((buf[i] >= 'A' && buf[i] <= 'Z') || (buf[i] >= '0' && buf[i] <= '9'))
+                flt[fj++] = buf[i];
+    }
 
     float lat = 999.0f, lon = 999.0f;
     for (int i = 8; i + 10 < len; i++) {
@@ -340,12 +380,9 @@ static void acars_handle_frame(const char *buf, int len)
             ac_list[slot].fc1 = 0x406080; ac_list[slot].fc2 = 0x6080A0; ac_list[slot].fc3 = 0x406080;
         }
     }
-    if (flt[0]) {
+    if (flt[0])
         m_strcopy(ac_list[slot].flt, flt, sizeof ac_list[slot].flt);
-        m_strcopy(ac_list[slot].airline, lookup_airline(flt), sizeof ac_list[slot].airline);
-    } else if (!ac_list[slot].airline[0]) {
-        m_strcopy(ac_list[slot].airline, "ACARS VHF", sizeof ac_list[slot].airline);
-    }
+    m_strcopy(ac_list[slot].airline, lookup_airline(ac_list[slot].flt, ac_list[slot].reg), sizeof ac_list[slot].airline);
     if (lat < 900.0f) {
         ac_list[slot].lat = lat;
         ac_list[slot].lon = lon;
@@ -525,9 +562,9 @@ void acars_ui_open(lv_obj_t *parent)
         ac_flag_s1[r] = ui_box(ac_row_box[r], 5,  5, 18, 7);
         ac_flag_s2[r] = ui_box(ac_row_box[r], 5, 12, 18, 7);
         ac_flag_s3[r] = ui_box(ac_row_box[r], 5, 19, 18, 7);
-        lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_TRANSP, 0);
         lv_obj_remove_flag(ac_flag_s1[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(ac_flag_s2[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(ac_flag_s3[r], LV_OBJ_FLAG_CLICKABLE);
@@ -580,22 +617,30 @@ void acars_ui_update(void)
         int idx = ac_count - 1 - r;
         if (idx >= 0 && idx < ac_count) {
             const struct acars_ac *a = &ac_list[idx];
+            lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_COVER, 0);
             lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(a->fc1), 0);
             lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(a->fc2), 0);
             lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(a->fc3), 0);
-            char txt[64];
+            const char *last_m = a->hist_n > 0 ? a->hist[a->hist_n - 1] : "";
+            if (strlen(last_m) > 6) last_m += 6; /* skip HH:MM prefix for snippet */
+            char txt[84];
             if (a->valid_pos) {
                 float dk, brg;
                 dist_bearing_km(lat, lon, a->lat, a->lon, &dk, &brg);
-                lv_snprintf(txt, sizeof txt, "%s %s  %dkm %03d*\n%s (%d msgs)",
-                            a->cc, a->reg, (int)dk, (int)brg, a->airline, a->hist_n);
+                lv_snprintf(txt, sizeof txt, "%s %s %s %dkm %03d*\n%s: %.22s",
+                            a->cc, a->reg, a->flt, (int)dk, (int)brg, a->airline, last_m);
             } else {
-                lv_snprintf(txt, sizeof txt, "%s %s  %s\n%s (%d msgs)",
-                            a->cc, a->reg, a->flt, a->airline, a->hist_n);
+                lv_snprintf(txt, sizeof txt, "%s %s %s (%d)\n%s: %.22s",
+                            a->cc, a->reg, a->flt, a->hist_n, a->airline, last_m);
             }
             lv_label_set_text(ac_row_lbl[r], txt);
-        } else if (ac_count > 0) {
-            lv_label_set_text(ac_row_lbl[r], "");
+        } else {
+            lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_TRANSP, 0);
+            if (ac_count > 0) lv_label_set_text(ac_row_lbl[r], "");
         }
     }
     radar_redraw();
