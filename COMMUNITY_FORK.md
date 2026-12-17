@@ -30,3 +30,9 @@ No personal callsign or local repeaters are hardcoded in this branch:
   - AF volume knob works inside every menu and decoder screen.
   - Main dial live-tunes while inside decoder screens.
   - External Wi-Fi web UI adds one-click decoder shortcuts, `/qsolog.adi` download, and **QRZ.com Logbook API** upload (API key stored locally in your browser).
+
+## Building from Source
+Clone the MIT-licensed FT8/FT4 library into `src/third_party/ft8_lib` (gitignored by upstream) before compiling:
+```bash
+git clone https://github.com/kgoba/ft8_lib src/third_party/ft8_lib
+```
