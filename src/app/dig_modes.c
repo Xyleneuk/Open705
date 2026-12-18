@@ -1570,3 +1570,211 @@ void dig_modes_audio(int16_t s)
         else                   cw_sample(s);
     }
 }
+
+/* ============================================================================
+ * 4. WEB GUI DIGITAL CHAT HUB (RX JSON FEED + CW / PSK31 / APRS / FT8 TX)
+ * ============================================================================ */
+extern int ft8_web_tx(const char *arg, char *resp, int resp_sz);
+extern int ft8_web_append_json(char *out, int pos, int max);
+
+static uint32_t cw_tx_tones[600];
+
+static int dig_tx_cw_text(const char *text, char *resp, int resp_sz)
+{
+    if (radio_dig_tx_busy()) { lv_snprintf(resp, resp_sz, "TX Busy"); return -1; }
+    int n = 0;
+    for (int i = 0; text[i] && n + 20 < 600; i++) {
+        char c = text[i];
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+        if (c == ' ') {
+            for (int k = 0; k < 4 && n < 600; k++) cw_tx_tones[n++] = 0u;
+            continue;
+        }
+        const char *m = NULL;
+        for (int k = 0; k < (int)(sizeof morse_tbl / sizeof morse_tbl[0]); k++)
+            if (morse_tbl[k].c == c) { m = morse_tbl[k].m; break; }
+        if (!m) continue;
+        for (int j = 0; m[j] && n + 5 < 600; j++) {
+            int len = (m[j] == '-') ? 3 : 1;
+            for (int k = 0; k < len; k++) cw_tx_tones[n++] = 700000u;
+            cw_tx_tones[n++] = 0u;      /* 1-dit intra-char gap */
+        }
+        cw_tx_tones[n++] = 0u;
+        cw_tx_tones[n++] = 0u;          /* +2 = 3-dit inter-char gap */
+    }
+    if (n <= 0) { lv_snprintf(resp, resp_sz, "Empty CW text"); return -1; }
+    radio_dig_tx_start(cw_tx_tones, n, 66000u, 0x3800); /* ~18 WPM */
+    lv_snprintf(resp, resp_sz, "TX CW (%d units): %.24s", n, text);
+    return 0;
+}
+
+static int dig_tx_psk_text(const char *text, char *resp, int resp_sz)
+{
+    if (radio_dig_tx_busy()) { lv_snprintf(resp, resp_sz, "TX Busy"); return -1; }
+    int n = 0;
+    for (int i = 0; i < 16; i++) psk_tx_tones[n++] = 1500000u;
+    for (int i = 0; text[i] && n + 16 < 600; i++) {
+        uint16_t code = 0x01;
+        for (int k = 0; k < (int)(sizeof varicode / sizeof varicode[0]); k++)
+            if (varicode[k].c == text[i]) { code = varicode[k].v; break; }
+        int msb = 10;
+        while (msb > 0 && !((code >> msb) & 1)) msb--;
+        for (int b = msb; b >= 0; b--)
+            psk_tx_tones[n++] = ((code >> b) & 1) ? 1500000u : 1515625u;
+        psk_tx_tones[n++] = 1515625u;
+        psk_tx_tones[n++] = 1515625u;
+    }
+    if (n <= 16) { lv_snprintf(resp, resp_sz, "Empty PSK text"); return -1; }
+    radio_dig_tx_start(psk_tx_tones, n, 32000u, 0x3800);
+    lv_snprintf(resp, resp_sz, "TX PSK31: %.28s", text);
+    return 0;
+}
+
+static int dig_tx_aprs_text(const char *text, char *resp, int resp_sz)
+{
+    if (radio_dig_tx_busy()) { lv_snprintf(resp, resp_sz, "TX Busy"); return -1; }
+    if (!text[0] || !strcmp(text, "BEACON")) {
+        on_aprs_tx_beacon(NULL);
+        lv_snprintf(resp, resp_sz, "TX APRS GPS Beacon!");
+        return 0;
+    }
+    struct settings s; settings_get(&s);
+    const char *call = s.my_call[0] ? s.my_call : "N0CALL";
+    uint8_t pkt[128]; int p = 0;
+    ax25_put_call(pkt + p, "APZ705", 0, 0); p += 7;
+    ax25_put_call(pkt + p, call,     7, 0); p += 7;
+    ax25_put_call(pkt + p, "WIDE1 ", 1, 0); p += 7;
+    ax25_put_call(pkt + p, "WIDE2 ", 1, 1); p += 7;
+    pkt[p++] = 0x03; pkt[p++] = 0xF0;
+
+    /* Format "TOCALL:message" as standard APRS message (:TOCALL   :msg), else status (>text) */
+    const char *colon = strchr(text, ':');
+    if (colon && colon > text && (colon - text) <= 9) {
+        char to[10];
+        int tl = (int)(colon - text);
+        for (int i = 0; i < 9; i++) {
+            char c = (i < tl) ? text[i] : ' ';
+            if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+            to[i] = c;
+        }
+        to[9] = 0;
+        p += lv_snprintf((char *)(pkt + p), sizeof pkt - p - 2, ":%s:%.45s", to, colon + 1);
+    } else {
+        p += lv_snprintf((char *)(pkt + p), sizeof pkt - p - 2, ">%.55s", text);
+    }
+    uint16_t fcs = ax25_crc16(pkt, p);
+    pkt[p++] = (uint8_t)(fcs & 0xFF); pkt[p++] = (uint8_t)(fcs >> 8);
+
+    uint32_t f_mark = ap_hf_mode ? 1600000u : 1200000u;
+    uint32_t f_space = ap_hf_mode ? 1800000u : 2200000u;
+    int nt = 0, tone = 0, ones = 0;
+    for (int f = 0; f < 30 && nt + 8 < 1600; f++) {
+        uint8_t b = 0x7E;
+        for (int k = 0; k < 8; k++) {
+            if (!((b >> k) & 1)) tone = !tone;
+            ap_tx_tones[nt++] = tone ? f_mark : f_space;
+        }
+    }
+    for (int i = 0; i < p && nt + 12 < 1600; i++) {
+        for (int k = 0; k < 8; k++) {
+            int bit = (pkt[i] >> k) & 1;
+            if (bit) {
+                ap_tx_tones[nt++] = tone ? f_mark : f_space;
+                if (++ones == 5) { tone = !tone; ap_tx_tones[nt++] = tone ? f_mark : f_space; ones = 0; }
+            } else { tone = !tone; ap_tx_tones[nt++] = tone ? f_mark : f_space; ones = 0; }
+        }
+    }
+    for (int f = 0; f < 4 && nt + 8 < 1600; f++) {
+        uint8_t b = 0x7E;
+        for (int k = 0; k < 8; k++) {
+            if (!((b >> k) & 1)) tone = !tone;
+            ap_tx_tones[nt++] = tone ? f_mark : f_space;
+        }
+    }
+    radio_dig_tx_start(ap_tx_tones, nt, ap_hf_mode ? 3333u : 833u, 0x3800);
+    lv_snprintf(resp, resp_sz, "TX AX.25: %.28s", text);
+    return 0;
+}
+
+static int j_esc(char *out, int pos, int max, const char *s)
+{
+    for (; *s && pos + 2 < max; s++) {
+        char c = *s;
+        if (c == '"' || c == '\\') { out[pos++] = '\\'; out[pos++] = c; }
+        else if (c == '\n') { out[pos++] = '\\'; out[pos++] = 'n'; }
+        else if (c == '\r') { /* skip */ }
+        else if ((unsigned char)c >= 0x20) out[pos++] = c;
+    }
+    out[pos] = 0;
+    return pos;
+}
+
+int dig_web_get_json(char *out, int max)
+{
+    struct settings s; settings_get(&s);
+    const char *mycall = s.my_call[0] ? s.my_call : "N0CALL";
+    const char *act = ac_open ? "acars" : ap_open ? "aprs" :
+                      cn_open ? (cn_mode == 0 ? "cw" : cn_mode == 1 ? "navtex" : cn_mode == 2 ? "psk" : "rtty") : "none";
+    int p = lv_snprintf(out, max, "{\"active\":\"%s\",\"call\":\"%s\",\"hz\":%lu,\"tx\":%d,\"cw\":\"",
+                        act, mycall, (unsigned long)radio.hz, radio_dig_tx_busy() ? 1 : 0);
+    p = j_esc(out, p, max - 64, cn_buf);
+    p += lv_snprintf(out + p, max - p, "\",\"synop\":\"");
+    p = j_esc(out, p, max - 64, syn_summary);
+    p += lv_snprintf(out + p, max - p, "\",\"aprs\":[");
+    int first = 1;
+    for (int i = 0; i < APRS_LOG_N && p + 80 < max; i++) {
+        int idx = (ap_log_head + APRS_LOG_N - 1 - i) % APRS_LOG_N;
+        if (!ap_logs[idx][0]) continue;
+        if (!first) out[p++] = ',';
+        first = 0;
+        out[p++] = '"';
+        p = j_esc(out, p, max - 64, ap_logs[idx]);
+        out[p++] = '"';
+    }
+    p += lv_snprintf(out + p, max - p, "],\"acars\":[");
+    first = 1;
+    float my_lat, my_lon; int is_gps;
+    get_my_pos(&my_lat, &my_lon, &is_gps);
+    for (int i = ac_count - 1; i >= 0 && p + 120 < max; i--) {
+        const struct acars_ac *a = &ac_list[i];
+        int dk = -1;
+        if (a->valid_pos) { float d, b; dist_bearing_km(my_lat, my_lon, a->lat, a->lon, &d, &b); dk = (int)d; }
+        const char *lm = a->hist_n > 0 ? a->hist[a->hist_n - 1] : "";
+        if (!first) out[p++] = ',';
+        first = 0;
+        p += lv_snprintf(out + p, max - p, "{\"reg\":\"");
+        p = j_esc(out, p, max - 64, a->reg);
+        p += lv_snprintf(out + p, max - p, "\",\"flt\":\"");
+        p = j_esc(out, p, max - 64, a->flt);
+        p += lv_snprintf(out + p, max - p, "\",\"cc\":\"");
+        p = j_esc(out, p, max - 64, a->cc);
+        p += lv_snprintf(out + p, max - p, "\",\"air\":\"");
+        p = j_esc(out, p, max - 64, a->airline);
+        p += lv_snprintf(out + p, max - p, "\",\"km\":%d,\"msg\":\"", dk);
+        p = j_esc(out, p, max - 64, lm);
+        p += lv_snprintf(out + p, max - p, "\"}");
+    }
+    p += lv_snprintf(out + p, max - p, "],");
+    p = ft8_web_append_json(out, p, max - 4);
+    if (p + 2 < max) { out[p++] = '}'; out[p] = 0; }
+    return p;
+}
+
+int dig_web_handle_tx(const char *req, char *resp, int resp_sz)
+{
+    if (!strncmp(req, "STOP", 4)) {
+        radio_dig_tx_abort();
+        lv_snprintf(resp, resp_sz, "TX Aborted");
+        return 0;
+    }
+    if (!strncmp(req, "CW:", 3))
+        return dig_tx_cw_text(req + 3, resp, resp_sz);
+    if (!strncmp(req, "PSK:", 4))
+        return dig_tx_psk_text(req + 4, resp, resp_sz);
+    if (!strncmp(req, "APRS:", 5))
+        return dig_tx_aprs_text(req + 5, resp, resp_sz);
+    if (!strncmp(req, "FT8:", 4))
+        return ft8_web_tx(req + 4, resp, resp_sz);
+    lv_snprintf(resp, resp_sz, "Unknown TX mode");
+    return -1;
+}

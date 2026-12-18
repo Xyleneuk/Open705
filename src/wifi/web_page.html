@@ -335,5 +335,146 @@ start(); screen();
     }
     stEl.textContent='Sent '+ok+' QSO(s) to QRZ.com Logbook!';
   };
+
+  // ---- Digital Modes Live RX & TX Chat Console (CW / PSK31 / APRS / FT8 / ACARS / RTTY)
+  const chat=document.createElement('div');
+  chat.style.cssText='max-width:960px;margin:8px auto 16px;padding:10px;background:#0d1622;border:1px solid #2b4a6a;border-radius:6px;font:12px system-ui,sans-serif;color:#dbe6f2;';
+  chat.innerHTML=`
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;">
+      <b style="color:#60dc8c;">DIGITAL CHAT / TX:</b>
+      <button class="mtab" data-m="cw">CW</button>
+      <button class="mtab" data-m="psk">PSK31</button>
+      <button class="mtab" data-m="aprs">APRS / AX.25</button>
+      <button class="mtab" data-m="ft8">FT8 / FT4</button>
+      <button class="mtab" data-m="acars">ACARS / VDL2</button>
+      <button class="mtab" data-m="rtty">RTTY / NAVTEX</button>
+      <label style="margin-left:auto;font-size:11px;color:#9ab4ce;"><input id="cAuto" type="checkbox" checked> Follow Radio</label>
+      <span id="cBadge" style="padding:2px 8px;border-radius:10px;background:#163024;color:#60dc8c;font-weight:bold;font-size:11px;">RX READY</span>
+    </div>
+    <div id="cRx" style="min-height:110px;max-height:180px;overflow:auto;background:#070d15;border:1px solid #22354a;border-radius:4px;padding:8px;font:12px/1.45 ui-monospace,Consolas,monospace;color:#bfe4ff;white-space:pre-wrap;">Waiting for radio data...</div>
+    <div id="cMacros" style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 6px;"></div>
+    <div id="cTxRow" style="display:flex;gap:6px;align-items:center;">
+      <input id="cIn" type="text" placeholder="Type message and press Enter to transmit..." style="flex:1;background:#070d15;color:#fff;border:1px solid #355070;padding:6px 8px;border-radius:4px;font:13px ui-monospace,Consolas,monospace;">
+      <button id="cSend" style="background:#1c6b3a;color:#fff;border:1px solid #2ea058;padding:6px 12px;border-radius:4px;font-weight:bold;cursor:pointer;">SEND TX</button>
+      <button id="cStop" style="background:#7a1c1c;color:#fff;border:1px solid #c93838;padding:6px 10px;border-radius:4px;font-weight:bold;cursor:pointer;">STOP TX</button>
+    </div>
+    <div id="cSt" style="margin-top:5px;font-size:11px;color:#ffb840;"></div>
+  `;
+  document.body.appendChild(chat);
+
+  let mode='cw', myCall='N0CALL';
+  const rxEl=chat.querySelector('#cRx'), inEl=chat.querySelector('#cIn'), stC=chat.querySelector('#cSt');
+  const macEl=chat.querySelector('#cMacros'), txRow=chat.querySelector('#cTxRow'), badge=chat.querySelector('#cBadge');
+  const autoEl=chat.querySelector('#cAuto');
+
+  async function sendTx(payload){
+    stC.textContent='Sending...';
+    try{
+      const r=await fetch('/dig_tx?p='+encodeURIComponent(pw),{method:'POST',body:payload});
+      stC.textContent=await r.text();
+    }catch(e){ stC.textContent='TX request failed'; }
+  }
+
+  function renderMacros(){
+    chat.querySelectorAll('.mtab').forEach(b=>{
+      b.style.background=b.dataset.m===mode?'#1f567d':'';
+      b.style.color=b.dataset.m===mode?'#fff':'';
+    });
+    const showTx=(mode==='cw'||mode==='psk'||mode==='aprs'||mode==='ft8');
+    txRow.style.display=showTx?'flex':'none';
+    const ph={
+      cw:'CW Morse (e.g. CQ CQ DE '+myCall+' K) — Enter to TX (~18 WPM)',
+      psk:'PSK31 text (e.g. HELLO FROM LAPTOP 73) — Enter to TX',
+      aprs:'APRS: TOCALL:message  or  status text — Enter to TX (AX.25)',
+      ft8:'Custom FT8/FT4 msg (e.g. G4ABC '+myCall+' -08) or click CQ / REPLY'
+    };
+    inEl.placeholder=ph[mode]||'Receive-only mode';
+    macEl.innerHTML='';
+    const addM=(lbl,fn)=>{const b=document.createElement('button');b.textContent=lbl;b.onclick=fn;macEl.appendChild(b);};
+    if(mode==='cw'){
+      addM('TX CQ',()=>sendTx('CW:CQ CQ DE '+myCall+' K'));
+      addM('TX 73',()=>sendTx('CW:TU 73 DE '+myCall+' SK'));
+      addM('TX TEST',()=>sendTx('CW:VVV TEST DE '+myCall));
+    }else if(mode==='psk'){
+      addM('TX CQ',()=>sendTx('PSK:CQ CQ DE '+myCall+' '+myCall+' K '));
+      addM('TX 73',()=>sendTx('PSK:TNX QSO 73 DE '+myCall+' SK '));
+    }else if(mode==='aprs'){
+      addM('TX GPS BEACON',()=>sendTx('APRS:BEACON'));
+      addM('TX STATUS',()=>sendTx('APRS:Open705 Web GUI QRV'));
+    }else if(mode==='ft8'){
+      addM('TX CQ',()=>sendTx('FT8:CQ'));
+      addM('SLOT A/B',()=>sendTx('FT8:SLOT'));
+      addM('AUTO QSO',()=>sendTx('FT8:AUTO'));
+      addM('FT8/FT4/JS8',()=>sendTx('FT8:MODE'));
+    }else if(mode==='acars'){
+      const s=document.createElement('span');
+      s.style.cssText='font-size:11px;color:#40ceec;';
+      s.textContent='Live VHF ACARS 2400bd AM-MSK (131.525 / 131.725 MHz) — VDL2 SHARC D8PSK toggle coming in Phase 2';
+      macEl.appendChild(s);
+    }
+  }
+  chat.querySelectorAll('.mtab').forEach(b=>b.onclick=()=>{ autoEl.checked=false; mode=b.dataset.m; renderMacros(); });
+  chat.querySelector('#cSend').onclick=()=>{
+    const txt=inEl.value.trim(); if(!txt) return;
+    const pfx={cw:'CW:',psk:'PSK:',aprs:'APRS:',ft8:'FT8:'}[mode];
+    if(pfx){ sendTx(pfx+txt); inEl.value=''; }
+  };
+  inEl.onkeydown=e=>{ if(e.key==='Enter'){ e.preventDefault(); chat.querySelector('#cSend').click(); } };
+  chat.querySelector('#cStop').onclick=()=>sendTx('STOP:');
+  renderMacros();
+
+  async function pollDig(){
+    try{
+      const r=await fetch('/dig_rx?p='+encodeURIComponent(pw));
+      if(r.ok){
+        const d=await r.json();
+        if(d.call&&d.call!==myCall){ myCall=d.call; renderMacros(); }
+        badge.textContent=d.tx?'TX ON AIR':'RX READY';
+        badge.style.background=d.tx?'#7a1c1c':'#163024';
+        badge.style.color=d.tx?'#ff9999':'#60dc8c';
+        if(autoEl.checked){
+          if(d.ft8&&d.ft8.open) mode='ft8';
+          else if(d.active&&d.active!=='none') mode=(d.active==='navtex'?'rtty':d.active);
+          renderMacros();
+        }
+        if(mode==='cw'||mode==='psk'||mode==='rtty'){
+          let t=(d.synop?('SYNOP WX: '+d.synop+'\n----------------------------------------\n'):'')+(d.cw||'Listening...');
+          rxEl.textContent=t;
+        }else if(mode==='aprs'){
+          rxEl.textContent=(d.aprs&&d.aprs.length)?d.aprs.join('\n'):'Listening for AX.25 APRS packets (144.800 FM / 10.1476 USB)...';
+        }else if(mode==='acars'){
+          if(d.acars&&d.acars.length){
+            rxEl.textContent=d.acars.map(a=>`[${a.cc}] ${a.reg.padEnd(8)} ${(a.flt||'------').padEnd(7)} ${(a.air||'').padEnd(14)} ${a.km>=0?(a.km+'km').padEnd(6):'      '} ${a.msg}`).join('\n');
+          }else rxEl.textContent='Listening on VHF ACARS (131.525 / 131.725 MHz AM)...';
+        }else if(mode==='ft8'){
+          const f=d.ft8||{};
+          rxEl.innerHTML='';
+          const hdr=document.createElement('div');
+          hdr.style.cssText='color:#ffb840;margin-bottom:4px;';
+          hdr.textContent=`${f.mode||'FT8'} | Slot ${f.slot||'A'} | Auto-QSO: ${f.auto?'ON':'OFF'} | Target: ${f.tgt||'None'}`;
+          rxEl.appendChild(hdr);
+          if(f.rows&&f.rows.length){
+            f.rows.forEach(x=>{
+              const row=document.createElement('div');
+              row.style.cssText='display:flex;gap:8px;align-items:center;padding:2px 0;border-bottom:1px solid #162638;';
+              row.innerHTML=`<span style="color:${x.cq?'#60dc8c':'#dbe6f2'};flex:1;">${x.t} ${x.snr>=0?'+':''}${x.snr}dB ${x.hz}Hz [${x.cc}] ${x.msg}</span>`;
+              if(x.call&&x.call!=='TX'){
+                const rb=document.createElement('button');
+                rb.textContent='REPLY '+x.call;
+                rb.style.cssText='font-size:11px;padding:1px 6px;background:#1c4b6b;color:#fff;border:1px solid #40ceec;border-radius:3px;cursor:pointer;';
+                rb.onclick=()=>sendTx('FT8:REPLY '+x.call);
+                row.appendChild(rb);
+              }
+              rxEl.appendChild(row);
+            });
+          }else{
+            const e=document.createElement('div'); e.textContent='Listening on UTC slot...'; rxEl.appendChild(e);
+          }
+        }
+      }
+    }catch(e){}
+    setTimeout(pollDig,1200);
+  }
+  setTimeout(pollDig,1200);
 })();
 </script></body></html>

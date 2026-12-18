@@ -2307,7 +2307,13 @@ void radio_poll(void)
         }
         uint32_t now_t = ticks();
         if ((int32_t)(now_t - dig_tx.next_tick) >= 0) {
-            cmd(0x70000000u | (dig_tx.tones[dig_tx.idx] & 0xFFFFFFu));
+            uint32_t tone = dig_tx.tones[dig_tx.idx];
+            if (tone == 0u) {
+                cmd(0x7E010000u);       /* Key-up silence (CW inter-element / word gap) */
+            } else {
+                cmd(0x70000000u | (tone & 0xFFFFFFu));
+                cmd(0x7E010000u | (uint32_t)dig_tx.level);
+            }
             dig_tx.idx++;
             dig_tx.next_tick = now_t + (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
         }

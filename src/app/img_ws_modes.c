@@ -806,3 +806,70 @@ void img_ws_audio(int16_t s)
         f8_sig_rms = 0.995f * f8_sig_rms + 0.005f * x;
     }
 }
+
+/* Web GUI FT8 / FT4 / JS8 live RX rows + interactive TX / Reply / Slot / Auto */
+int ft8_web_append_json(char *out, int p, int max)
+{
+    static const char *mnames[3] = { "FT8", "FT4", "JS8" };
+    p += lv_snprintf(out + p, max - p, "\"ft8\":{\"open\":%d,\"mode\":\"%s\",\"slot\":\"%s\",\"auto\":%d,\"tgt\":\"%s\",\"rows\":[",
+                     f8_open ? 1 : 0, mnames[f8_submode % 3], f8_tx_slot ? "B" : "A", f8_auto_qso ? 1 : 0, f8_target);
+    for (int i = 0; i < f8_row_n && p + 100 < max; i++) {
+        if (i) out[p++] = ',';
+        p += lv_snprintf(out + p, max - p, "{\"t\":\"%s\",\"snr\":%d,\"hz\":%d,\"call\":\"%s\",\"cc\":\"%s\",\"cq\":%d,\"msg\":\"%s\"}",
+                         f8_rows[i].utc, f8_rows[i].snr, f8_rows[i].hz,
+                         f8_rows[i].call, f8_rows[i].cc, f8_rows[i].is_cq, f8_rows[i].msg);
+    }
+    p += lv_snprintf(out + p, max - p, "]}");
+    return p;
+}
+
+int ft8_web_tx(const char *arg, char *resp, int resp_sz)
+{
+    if (!strcmp(arg, "STOP")) {
+        radio_dig_tx_abort(); f8_auto_qso = 0;
+        lv_snprintf(resp, resp_sz, "FT8 TX Stopped");
+        return 0;
+    }
+    if (!strcmp(arg, "SLOT")) {
+        f8_tx_slot = !f8_tx_slot;
+        lv_snprintf(resp, resp_sz, "FT8 Slot %s", f8_tx_slot ? "B (ODD)" : "A (EVN)");
+        return 0;
+    }
+    if (!strcmp(arg, "AUTO")) {
+        f8_auto_qso = !f8_auto_qso;
+        lv_snprintf(resp, resp_sz, "FT8 Auto-QSO %s", f8_auto_qso ? "ON" : "OFF");
+        return 0;
+    }
+    if (!strcmp(arg, "MODE")) {
+        f8_submode = (f8_submode + 1) % 3;
+        ft8_engine_set_active(f8_open, f8_submode == 1);
+        static const char *mnames[3] = { "FT8", "FT4", "JS8" };
+        lv_snprintf(resp, resp_sz, "Mode: %s", mnames[f8_submode]);
+        return 0;
+    }
+    if (!strcmp(arg, "CQ")) {
+        f8_target[0] = 0;
+        f8_build_and_tx();
+        lv_snprintf(resp, resp_sz, "TX FT8 CQ!");
+        return 0;
+    }
+    if (!strncmp(arg, "REPLY ", 6)) {
+        m_strcopy(f8_target, arg + 6, sizeof f8_target);
+        f8_build_and_tx();
+        lv_snprintf(resp, resp_sz, "TX FT8 Reply -> %s", f8_target);
+        return 0;
+    }
+    /* Custom FT8 / FT4 message via real kgoba/ft8_lib LDPC encoder */
+    if (radio_dig_tx_busy()) { lv_snprintf(resp, resp_sz, "TX Busy"); return -1; }
+    uint8_t tones[110];
+    int nt = ft8_engine_encode(f8_submode == 1, arg, tones);
+    if (nt <= 0) { lv_snprintf(resp, resp_sz, "Invalid FT8 msg (use std call/grid)"); return -1; }
+    uint32_t sp = (f8_submode == 1) ? 20833u : 6250u;
+    uint32_t dur = (f8_submode == 1) ? 48000u : 160000u;
+    for (int i = 0; i < nt; i++) f8_tx_tones[i] = 1500000u + (uint32_t)tones[i] * sp;
+    radio_dig_tx_start(f8_tx_tones, nt, dur, 0x3800);
+    f8_tx_cnt++;
+    f8_push_row("TX", arg, 0, 1500, 0);
+    lv_snprintf(resp, resp_sz, "TX FT8: %.26s", arg);
+    return 0;
+}

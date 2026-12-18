@@ -65,6 +65,10 @@
 
 extern const char web_page[], web_page_end[];
 extern const char *qso_log_get_adif(uint32_t *out_len);
+extern int dig_web_get_json(char *out, int max);
+extern int dig_web_handle_tx(const char *req, char *resp, int resp_sz);
+static char dig_json_buf[2048];
+static char dig_tx_resp[80];
 
 enum conn_state {
     C_FREE,
@@ -623,6 +627,27 @@ static void serve(struct conn *c, char *body, int body_len)
     }
     if (password[0] && (!param(q, "p", pass, sizeof pass) || strcmp(pass, password))) {
         reply_short(c, "403 Forbidden");
+        return;
+    }
+    if (!strcmp(path, "/dig_rx")) {
+        int n = dig_web_get_json(dig_json_buf, sizeof dig_json_buf);
+        reply_start(c, "200 OK", "application/json; charset=utf-8", n);
+        c->body = B_PAGE;
+        c->src = (const uint8_t *)dig_json_buf;
+        c->src_left = (uint32_t)n;
+        return;
+    }
+    if (post && !strcmp(path, "/dig_tx")) {
+        char req[128];
+        int rl = body_len < 127 ? body_len : 127;
+        if (rl > 0) memcpy(req, body, rl);
+        req[rl] = 0;
+        dig_web_handle_tx(req, dig_tx_resp, sizeof dig_tx_resp);
+        int rn = (int)strlen(dig_tx_resp);
+        reply_start(c, "200 OK", "text/plain; charset=utf-8", rn);
+        c->body = B_PAGE;
+        c->src = (const uint8_t *)dig_tx_resp;
+        c->src_left = (uint32_t)rn;
         return;
     }
     if (!strcmp(path, "/stream")) {
