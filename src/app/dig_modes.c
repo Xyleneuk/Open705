@@ -772,25 +772,43 @@ static void radar_redraw(void)
     int cx = RADAR_W / 2, cy = RADAR_H / 2, max_r = (RADAR_H / 2) - 6;
     for (int x = cx - max_r; x <= cx + max_r; x++) radar_px(x, cy, axis);
     for (int y = cy - max_r; y <= cy + max_r; y++) radar_px(cx, y, axis);
+    /* Smooth solid CRT radar phosphor sweep wedge (0..32 deg behind leading edge) */
+    static int sweep_deg = 0;
+    sweep_deg = (sweep_deg + 5) % 360;
+    float srad = (float)sweep_deg * (PI_F / 180.0f);
+    float lx = sinf(srad), ly = -cosf(srad);
+    int max_r2 = max_r * max_r;
+    for (int dy = -max_r; dy <= max_r; dy++) {
+        int dy2 = dy * dy;
+        for (int dx = -max_r; dx <= max_r; dx++) {
+            int r2 = dx * dx + dy2;
+            if (r2 < 9 || r2 > max_r2) continue;
+            /* Angle behind leading arm using dot & cross product */
+            float cross = lx * (float)dy - ly * (float)dx;
+            if (cross > 0.0f) continue; /* ahead of clockwise sweep */
+            float dot = lx * (float)dx + ly * (float)dy;
+            if (dot <= 0.0f) continue;  /* more than 90 deg behind */
+            /* tan(theta) = -cross / dot; 32 deg -> tan(32) ~ 0.625 */
+            float t = -cross / (dot + 1e-4f);
+            if (t <= 0.625f) {
+                float k = 1.0f - (t / 0.625f);
+                k = k * k;              /* smooth exponential CRT phosphor decay */
+                int gr = 18 + (int)(k * 225.0f);
+                int rd = 6  + (int)(k * 60.0f);
+                int bl = 12 + (int)(k * 90.0f);
+                radar_px(cx + dx, cy + dy, rgb565((uint8_t)rd, (uint8_t)gr, (uint8_t)bl));
+            }
+        }
+    }
+    /* Re-draw crisp rings, axes & bright leading needle over the phosphor glow */
+    for (int x = cx - max_r; x <= cx + max_r; x++) radar_px(x, cy, axis);
+    for (int y = cy - max_r; y <= cy + max_r; y++) radar_px(cx, y, axis);
     radar_circle(cx, cy, max_r / 3, ring);
     radar_circle(cx, cy, (max_r * 2) / 3, ring);
     radar_circle(cx, cy, max_r, ring);
-
-    /* Rotating radar sweep arm + 3-step fading phosphor trail */
-    static int sweep_deg = 0;
-    sweep_deg = (sweep_deg + 8) % 360;
-    static const uint16_t trail_c[4] = {
-        /* brightest leading arm -> dim trailing rays */
-        0x37EA, 0x1D86, 0x0B43, 0x05A1
-    };
-    for (int t = 3; t >= 0; t--) {
-        int deg = (sweep_deg - t * 6 + 360) % 360;
-        float rad = (float)deg * (PI_F / 180.0f);
-        float sx = sinf(rad), sy = -cosf(rad);
-        uint16_t col = trail_c[t];
-        for (int r = 3; r <= max_r; r++)
-            radar_px(cx + (int)(sx * (float)r), cy + (int)(sy * (float)r), col);
-    }
+    uint16_t lead_c = rgb565(130, 255, 170);
+    for (int r = 3; r <= max_r; r++)
+        radar_px(cx + (int)(lx * (float)r), cy + (int)(ly * (float)r), lead_c);
 
     for (int dy = -2; dy <= 2; dy++)
         for (int dx = -2; dx <= 2; dx++)
