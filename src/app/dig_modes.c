@@ -1230,23 +1230,24 @@ static void rtty_char(char c)
 
 static void rtty_sample(int16_t s)
 {
-    /* DWD Pinneberg 50 baud, 450 Hz shift USB (Mark = 1725 Hz HIGH, Space = 1275 Hz LOW) */
+    /* Verified live on DWD Pinneberg 4583 kHz @ 4581.5 kHz USB:
+     * 50 baud, 450 Hz shift, Mark = 1275 Hz (LOW), Space = 1725 Hz (HIGH) */
     float x = (float)s * (1.0f / 32768.0f);
-    rt_pm += 2.0f * PI_F * 1725.0f / FS_AUD;
-    rt_ps += 2.0f * PI_F * 1275.0f / FS_AUD;
+    rt_pm += 2.0f * PI_F * 1275.0f / FS_AUD;
+    rt_ps += 2.0f * PI_F * 1725.0f / FS_AUD;
     if (rt_pm > 2.0f * PI_F) rt_pm -= 2.0f * PI_F;
     if (rt_ps > 2.0f * PI_F) rt_ps -= 2.0f * PI_F;
-    rt_im = 0.985f * rt_im + 0.015f * x * cosf(rt_pm);
-    rt_qm = 0.985f * rt_qm + 0.015f * x * sinf(rt_pm);
-    rt_is = 0.985f * rt_is + 0.015f * x * cosf(rt_ps);
-    rt_qs = 0.985f * rt_qs + 0.015f * x * sinf(rt_ps);
+    rt_im = 0.95f * rt_im + 0.05f * x * cosf(rt_pm);
+    rt_qm = 0.95f * rt_qm + 0.05f * x * sinf(rt_pm);
+    rt_is = 0.95f * rt_is + 0.05f * x * cosf(rt_ps);
+    rt_qs = 0.95f * rt_qs + 0.05f * x * sinf(rt_ps);
     float d = (rt_im * rt_im + rt_qm * rt_qm) - (rt_is * rt_is + rt_qs * rt_qs);
     int mark = d > 0.0f ? 1 : 0;
 
     if (rt_state == 0) {
         if (rt_prev_mark && !mark) {    /* True Mark->Space Start bit falling edge */
             rt_state = 1;
-            rt_ph = 0.5f;               /* Sample at middle of start bit */
+            rt_ph = 0.0f;               /* Integrate full bit [0.0..1.0] (zero cross-bit smear!) */
             rt_acc = 0.0f;
             rt_bit_i = 0;
             rt_byte = 0;
