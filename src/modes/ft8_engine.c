@@ -166,8 +166,10 @@ static void run_decode_pass(void)
         if (n_seen < 24) seen_hashes[n_seen++] = msg.hash;
 
         char text[FTX_MAX_MESSAGE_LENGTH + 4];
+        ftx_message_offsets_t ofs;
         memset(text, 0, sizeof text);
-        if (ftx_message_decode(&msg, NULL, text, NULL) != FTX_MESSAGE_RC_OK)
+        memset(&ofs, 0, sizeof ofs);
+        if (ftx_message_decode(&msg, NULL, text, &ofs) != FTX_MESSAGE_RC_OK)
             continue;
         char call[12];
         int is_cq = 0;
