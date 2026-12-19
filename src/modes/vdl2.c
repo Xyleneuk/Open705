@@ -87,8 +87,8 @@ static void handle_avlc_frame(const uint8_t *f, int len)
         if (is_ff_soh || is_soh_ac) {
             int start = is_ff_soh ? (i + 3) : (i + 1);
             int alen = plen - start;
-            if (alen > 126) alen = 126;
-            char txt[128];
+            if (alen > 240) alen = 240;
+            char txt[244];
             int n = 0;
             for (int k = 0; k < alen; k++) {
                 uint8_t ch = f[start + k] & 0x7Fu;
@@ -194,8 +194,8 @@ static void demod_at_sync(uint32_t base, float off, int max_avail)
     if (best_sc < 12.8f) return;
     st.syncs++;
 
-    /* Demodulate up to 720 symbols (~2160 bits = 270 bytes) after SYNCH */
-    static uint8_t bits[2200];
+    /* Demodulate up to 1600 symbols (~4800 bits = 600 bytes = 2+ RS blocks!) */
+    static uint8_t bits[4900];
     int nbits = 0;
     float pos = best_off + 16.0f * VDL2_SPS;
     float prev_i, prev_q;
@@ -220,8 +220,7 @@ static void demod_at_sync(uint32_t base, float off, int max_avail)
     }
     if (nbits < 120) return;
 
-    /* Verified ICAO Annex 10 PN-15 Descrambler starting at bit 0 (includes 25-bit header!)
-     * Initial state r[0..14] = 1,1,0,1,0,0,1,0,1,0,1,1,0,0,1; fb = r[14] ^ r[0], shift right */
+    /* Verified ICAO Annex 10 PN-15 Descrambler starting at bit 0 (includes 25-bit header!) */
     uint8_t reg[15] = { 1,1,0,1,0,0,1,0,1,0,1,1,0,0,1 };
     for (int k = 0; k < nbits; k++) {
         uint8_t fb = (uint8_t)(reg[14] ^ reg[0]);
@@ -237,16 +236,34 @@ static void demod_at_sync(uint32_t base, float off, int max_avail)
     int data_bytes = (int)((len_bits + 7u) / 8u);
     int avail_bytes = (nbits - 25) / 8;
     if (data_bytes < 10 || data_bytes > avail_bytes) data_bytes = avail_bytes;
-    if (data_bytes > 249) data_bytes = 249;
+    if (data_bytes > 560) data_bytes = 560;
 
-    static uint8_t octets[260];
-    for (int i = 0; i < data_bytes; i++) {
+    static uint8_t raw_oct[580], octets[580];
+    int raw_n = avail_bytes > 580 ? 580 : avail_bytes;
+    for (int i = 0; i < raw_n; i++) {
         uint8_t by = 0;
         for (int b = 0; b < 8; b++)
             by |= (uint8_t)(bits[25 + i * 8 + b] << b);
-        octets[i] = by;
+        raw_oct[i] = by;
     }
-    parse_hdlc(octets, data_bytes);
+
+    if (data_bytes <= 249) {
+        parse_hdlc(raw_oct, data_bytes);
+    } else {
+        /* ICAO Annex 10 multi-block RS(255,249) octet de-interleaver (2-3 blocks!) */
+        int nb = (data_bytes + 248) / 249;
+        int last_len = data_bytes - (nb - 1) * 249;
+        int rp = 0;
+        for (int row = 0; row < 249; row++) {
+            for (int blk = 0; blk < nb; blk++) {
+                if (blk == nb - 1 && row >= last_len) continue;
+                int dst_i = blk * 249 + row;
+                if (dst_i < data_bytes && rp < raw_n)
+                    octets[dst_i] = raw_oct[rp++];
+            }
+        }
+        parse_hdlc(octets, data_bytes);
+    }
 }
 
 /* Continuous sliding-window SYNCH scanner called from lvgl_task (acars_ui_update) */
@@ -257,15 +274,14 @@ void vdl2_poll(void)
 
     uint32_t wr = snap_wr;
     uint32_t avail = (wr + VDL2_SNAP_N - poll_rd) % VDL2_SNAP_N;
-    /* Keep at least 1800 samples (~75 ms) ahead so any detected burst has full payload */
-    if (avail < 2200u) return;
-    if (avail > 18000u) {
-        /* Fell behind: jump forward to last 4000 samples */
-        poll_rd = (wr + VDL2_SNAP_N - 4000u) % VDL2_SNAP_N;
-        avail = 4000u;
+    /* Keep at least 3600 samples (~150 ms) ahead so 2-block ATIS/Crew Ops bursts fit completely */
+    if (avail < 4000u) return;
+    if (avail > 19000u) {
+        poll_rd = (wr + VDL2_SNAP_N - 6000u) % VDL2_SNAP_N;
+        avail = 6000u;
     }
 
-    int scan_n = (int)(avail - 1800u);
+    int scan_n = (int)(avail - 3600u);
     if (scan_n > 4800) scan_n = 4800; /* process up to 200 ms per UI tick */
 
     for (int i = 0; i < scan_n; i++) {

@@ -80,6 +80,8 @@ static const struct ac_ctry ac_ctries[] = {
     { "F-",  "FR", 0x0055A4, 0xFFFFFF, 0xEF4135 },
     { "PH-", "NL", 0xAE1C28, 0xFFFFFF, 0x21468B },
     { "EC-", "ES", 0xAA151B, 0xF1BF00, 0xAA151B },
+    { "HZ-", "SA", 0x006C35, 0xFFFFFF, 0x006C35 },
+    { "SP-", "PL", 0xFFFFFF, 0xFFFFFF, 0xDC143C },
     { "HB-", "CH", 0xD52B1E, 0xFFFFFF, 0xD52B1E },
     { "OO-", "BE", 0x111111, 0xFDDA24, 0xEF3340 },
     { "I-",  "IT", 0x009246, 0xFFFFFF, 0xCE2B37 },
@@ -132,7 +134,7 @@ static const char *lookup_airline(const char *flt, const char *reg)
         {"ACA","Air Canada"},{"AC","Air Canada"},{"QFA","Qantas"},{"QF","Qantas"},
         {"CPA","Cathay Pacific"},{"CX","Cathay Pacific"},{"JAL","Japan Air"},
         {"ANA","All Nippon"},{"FIN","Finnair"},{"AY","Finnair"},{"TAP","TAP Portugal"},
-        {"LOG","Loganair"},{"EXS","Jet2"},{"TOM","TUI"},{"WZZ","Wizz Air"}
+        {"LOG","Loganair"},{"EXS","Jet2"},{"LS","Jet2"},{"TOM","TUI Airways"},{"BY","TUI Airways"},{"WZZ","Wizz Air"},{"SVA","Saudia"},{"SV","Saudia"}
     };
     if (strlen(reg) >= 4 && !memcmp(reg + strlen(reg) - 4, "-GND", 4)) return "Ground Station";
     if (flt && flt[0]) {
@@ -141,6 +143,10 @@ static const char *lookup_airline(const char *flt, const char *reg)
             if (!memcmp(flt, al[i].c, n)) return al[i].n;
         }
     }
+    if (!memcmp(reg, "HZ-", 3))   return "Saudia";
+    if (!memcmp(reg, "G-TUM", 5) || !memcmp(reg, "G-FDZ", 5) || !memcmp(reg, "G-TAW", 5)) return "TUI Airways";
+    if (!memcmp(reg, "G-HL", 4) || !memcmp(reg, "G-DRT", 5) || !memcmp(reg, "G-JZ", 4))   return "Jet2";
+    if (!memcmp(reg, "EI-I", 4) || !memcmp(reg, "EI-D", 4) || !memcmp(reg, "SP-R", 4))    return "Ryanair";
     if (!memcmp(reg, "9V-SF", 5)) return "Singapore Cargo";
     if (!memcmp(reg, "9V-", 3))   return "Singapore Air";
     if (!memcmp(reg, "G-EU", 4) || !memcmp(reg, "G-XW", 4) || !memcmp(reg, "G-ZB", 4) ||
@@ -430,9 +436,26 @@ static void acars_human_summary(const char *buf, int len, char *out, int out_sz)
         else if (!memcmp(pay, "#FB", 3)) desc = "FMS Position";
         else if (!memcmp(pay, "#MD", 3)) desc = "Maintenance";
     }
-    /* Extract human-readable Altitude (FLxxx -> xx,000ft), Airport, or Fuel */
-    char extra[32] = "";
-    for (int i = 0; i + 4 < plen && i < 70; i++) {
+    /* Extract rich human-readable aviation intel: RWY, QNH, ATIS, STAND/GATE, FOB, FL, ETA, Airport */
+    char extra[40] = "";
+    const char *apn = lookup_airport_name(pay, plen);
+    for (int i = 0; i + 4 < plen && i < 200; i++) {
+        if (!memcmp(pay + i, "RWY", 3) || !memcmp(pay + i, "RUNWAY", 6)) {
+            lv_snprintf(extra, sizeof extra, " %.12s", pay + i);
+            break;
+        }
+        if (!memcmp(pay + i, "QNH", 3)) {
+            lv_snprintf(extra, sizeof extra, " %.8s", pay + i);
+            break;
+        }
+        if (!memcmp(pay + i, "STAND", 5) || !memcmp(pay + i, "GATE", 4)) {
+            lv_snprintf(extra, sizeof extra, " %.10s", pay + i);
+            break;
+        }
+        if (!memcmp(pay + i, "FOB", 3) || !memcmp(pay + i, "ETA", 3)) {
+            lv_snprintf(extra, sizeof extra, " %.10s", pay + i);
+            break;
+        }
         if (pay[i] == 'F' && pay[i + 1] == 'L' &&
             pay[i + 2] >= '0' && pay[i + 2] <= '9' &&
             pay[i + 3] >= '0' && pay[i + 3] <= '9' &&
@@ -442,12 +465,16 @@ static void acars_human_summary(const char *buf, int len, char *out, int out_sz)
             break;
         }
     }
-    const char *apn = lookup_airport_name(pay, plen);
     if (apn && !extra[0])
         lv_snprintf(extra, sizeof extra, " (%s)", apn);
+    else if (apn && strlen(extra) < 20) {
+        char tmp[40];
+        lv_snprintf(tmp, sizeof tmp, " %s%s", apn, extra);
+        m_strcopy(extra, tmp, sizeof extra);
+    }
 
     if (pay[0])
-        lv_snprintf(out, out_sz, "%s%s: %.20s", desc, extra, pay);
+        lv_snprintf(out, out_sz, "%s%s: %.24s", desc, extra, pay);
     else
         lv_snprintf(out, out_sz, "%s", desc);
 }
