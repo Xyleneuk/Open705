@@ -112,6 +112,7 @@ static struct {
     int scan_idx;
     uint32_t scan_next_ms;
     uint32_t scan_dwell_hits;
+    int scan_extended;
     int saved_pick;
 } poc;
 
@@ -754,6 +755,7 @@ static void on_poc_scan(lv_event_t *e)
         if (poc_baud_lbl) lv_label_set_text(poc_baud_lbl, "AUTO");
         poc.scan_idx = 0;
         poc.scan_dwell_hits = 0;
+        poc.scan_extended = 0;
         pocsag_reset_decoders();
         radio_request(uk_pager_freqs[0], RADIO_FM);
         poc.scan_next_ms = lv_tick_get() + 12000u;
@@ -859,13 +861,18 @@ void pocsag_ui_update(void)
     if (poc.scanning) {
         uint32_t now = lv_tick_get();
         if (poc.scan_dwell_hits > 0) {
-            /* Extend dwell by +10s on active channel so we capture full burst */
             poc.scan_dwell_hits = 0;
-            if ((int32_t)(poc.scan_next_ms - now) < 10000)
-                poc.scan_next_ms = now + 10000u;
+            /* Extend dwell ONCE (+10s, max 22s total) so continuous FLEX beacons never trap the scanner */
+            if (!poc.scan_extended) {
+                poc.scan_extended = 1;
+                if ((int32_t)(poc.scan_next_ms - now) < 10000)
+                    poc.scan_next_ms = now + 10000u;
+            }
         }
         if ((int32_t)(now - poc.scan_next_ms) >= 0) {
             poc.scan_idx = (poc.scan_idx + 1) % UK_PAGER_N;
+            poc.scan_extended = 0;
+            poc.scan_dwell_hits = 0;
             pocsag_reset_decoders();
             radio_request(uk_pager_freqs[poc.scan_idx], RADIO_FM);
             poc.scan_next_ms = now + 12000u;
