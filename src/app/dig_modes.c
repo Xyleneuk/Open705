@@ -1271,7 +1271,10 @@ static void rtty_sample(int16_t s)
             if (bit) {                  /* Valid Stop bit (Mark) */
                 if (rt_byte == 0x1F)      rt_figs = 0;
                 else if (rt_byte == 0x1B) rt_figs = 1;
-                else rtty_char(rt_figs ? baudot_figs[rt_byte] : baudot_ltrs[rt_byte]);
+                else {
+                    if (rt_byte == 0x02 || rt_byte == 0x08) rt_figs = 0; /* reset on CR/LF */
+                    rtty_char(rt_figs ? baudot_figs[rt_byte] : baudot_ltrs[rt_byte]);
+                }
             }
             rt_state = 0;
         }
@@ -1285,6 +1288,7 @@ static void on_cn_rtty_wx(lv_event_t *e)
     static const uint32_t dwd_hz[3] = { 4581500u, 7644500u, 10099300u };
     cn_mode = 3;
     cn_len = 0; cn_buf[0] = 0;
+    rt_figs = 0; rt_state = 0;
     syn_summary[0] = 0; syn_stage = 0; syn_tlen = 0;
     radio_request(dwd_hz[rtty_freq_idx], RADIO_USB);
     rtty_freq_idx = (rtty_freq_idx + 1) % 3;
@@ -1546,7 +1550,7 @@ void cwnav_ui_update(void)
         if (cn_lock_dot)
             lv_obj_set_style_bg_color(cn_lock_dot, ui_c(radio_dig_tx_busy() ? 0xFF5A5A : 0x40CEEC), 0);
     } else if (cn_mode == 3) {
-        lv_snprintf(h, sizeof h, "%lu.%03lu USB | RTTY 50bd 425Hz + SYNOP WX (Tap RTTY WX for DWD)",
+        lv_snprintf(h, sizeof h, "%lu.%03lu USB | DWD RTTY 50bd 450Hz + SYNOP WX",
                     (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 1000));
         if (cn_lock_dot)
             lv_obj_set_style_bg_color(cn_lock_dot, ui_c(syn_summary[0] ? 0x60DC8C : 0xFFB840), 0);
@@ -1556,10 +1560,29 @@ void cwnav_ui_update(void)
     }
     lv_label_set_text(cn_hdr, h);
     if (cn_txt_lbl) {
-        if (cn_mode == 3 && syn_summary[0])
+        if (cn_mode == 3 && syn_summary[0]) {
             lv_label_set_text(cn_txt_lbl, syn_summary);
-        else if (cn_len > 0)
-            lv_label_set_text(cn_txt_lbl, cn_buf);
+        } else if (cn_len > 0) {
+            /* Show live scrolling tail (last ~46 chars, newlines -> spaces) */
+            char tail[52];
+            int n = 0, prev_sp = 1;
+            int start = cn_len > 64 ? cn_len - 64 : 0;
+            char clean[68];
+            int cl = 0;
+            for (int i = start; i < cn_len && cl < 66; i++) {
+                char ch = cn_buf[i];
+                if (ch == '\r' || ch == '\n') ch = ' ';
+                if (ch < 0x20 || ch > 0x7E) continue;
+                if (ch == ' ' && prev_sp) continue;
+                prev_sp = (ch == ' ');
+                clean[cl++] = ch;
+            }
+            clean[cl] = 0;
+            int off = cl > 46 ? cl - 46 : 0;
+            for (int i = off; i < cl && n < 50; i++) tail[n++] = clean[i];
+            tail[n] = 0;
+            lv_label_set_text(cn_txt_lbl, n ? tail : "Waiting for signal...");
+        }
     }
 }
 
@@ -1580,6 +1603,7 @@ void dig_modes_audio(int16_t s)
  * ============================================================================ */
 extern int ft8_web_tx(const char *arg, char *resp, int resp_sz);
 extern int ft8_web_append_json(char *out, int pos, int max);
+extern int pocsag_web_append_json(char *out, int pos, int max);
 
 static uint32_t cw_tx_tones[600];
 
@@ -1759,7 +1783,9 @@ int dig_web_get_json(char *out, int max)
         p += lv_snprintf(out + p, max - p, "\"}");
     }
     p += lv_snprintf(out + p, max - p, "],");
-    p = ft8_web_append_json(out, p, max - 4);
+    p = ft8_web_append_json(out, p, max - 128);
+    if (p + 2 < max) out[p++] = ',';
+    p = pocsag_web_append_json(out, p, max - 4);
     if (p + 2 < max) { out[p++] = '}'; out[p] = 0; }
     return p;
 }
