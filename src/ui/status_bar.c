@@ -209,8 +209,12 @@ void ui_status_bar_set(lv_obj_t *o, const struct ui_status *s)
     if (b->first || s->minutes != was->minutes) {
         if (s->minutes < 0)
             lv_label_set_text(b->clock, "--:--");
-        else
-            lv_label_set_text_fmt(b->clock, "%02d:%02d", s->minutes / 60 % 24, s->minutes % 60);
+        else {
+            int h24 = s->minutes / 60 % 24;
+            int h12 = h24 % 12;
+            if (h12 == 0) h12 = 12;
+            lv_label_set_text_fmt(b->clock, "%d:%02d%s", h12, s->minutes % 60, h24 >= 12 ? "PM" : "AM");
+        }
     }
     if (b->first || s->gps != was->gps)
         lv_obj_invalidate(b->icon[I_GPS]);
