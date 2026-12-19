@@ -78,6 +78,7 @@
 #include "status_bar.h"
 #include "theme.h"
 #include "bt.h"
+#include "charger.h"
 #include "usb.h"
 #include "warn.h"
 #include "wifi.h"
@@ -1359,6 +1360,8 @@ static void get(int bind, struct ui_value *v)
     case B_STATUS:
         status = (struct ui_status){
             .tx = radio_tx.on != 0,
+            .charging = charger.charging != 0,
+            .ext_pwr = charger.source != 0,
             .volts_x10 = radio_vd_mv < 0 ? -1 : (radio_vd_mv + 50) / 100,
             .minutes = local_minutes(),
         };

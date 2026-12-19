@@ -19,6 +19,8 @@
 
 struct ui_status {
     bool tx;                            /* transmitting */
+    bool charging;                      /* battery actively charging */
+    bool ext_pwr;                       /* external USB/DC source connected */
     int volts_x10;                      /* supply; < 0 unknown */
     int minutes;                        /* the clock: minutes of the day, local time; < 0 unknown */
     enum { UI_GPS_OFF, UI_GPS_NO_FIX, UI_GPS_FIX } gps;

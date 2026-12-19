@@ -618,10 +618,14 @@ const uint8_t *wefax_get_bmp(uint32_t *out_len)
     return wf_bmp;
 }
 
+/* Forward declarations for SD Card File Manager hooks in wefax_file_poll() */
+static void sd_file_poll(void);
+
 void wefax_file_poll(void)
 {
     if (!ic705_dir)
         return;
+    sd_file_poll();
     if (!pagers_loaded) {
         pagers_loaded = 1;
         struct pager_store tmp;
@@ -919,8 +923,9 @@ void pocsag_ui_update(void)
             for (uint32_t i = 0; i < pagers.count && i < 6 && p < (int)sizeof(out) - 40; i++) {
                 const struct pager_ch *c = &pagers.ch[i];
                 p += lv_snprintf(out + p, (size_t)((int)sizeof(out) - p),
-                                 "%s%lu.%04lu(%u%c:%lu)",
+                                 "%s%s%lu.%04lu(%u%c:%lu)",
                                  i ? ", " : "",
+                                 c->hz == radio.hz ? "*" : "",
                                  (unsigned long)(c->hz / 1000000),
                                  (unsigned long)(c->hz % 1000000 / 100),
                                  (unsigned)c->baud, c->inv ? 'I' : 'N',
@@ -932,7 +937,9 @@ void pocsag_ui_update(void)
             p += lv_snprintf(out + p, (size_t)((int)sizeof(out) - p),
                              poc.scanning
                                  ? "Sweeping UK VHF 153 MHz + 138 MHz + 439.9875 DAPNET...\nActive channels auto-save to \\IC-705\\PAGERS.BIN with best baud."
-                                 : "AUTO 512/1200/2400 bps (Normal + Inv) ready!\nTap SCAN UK to sweep 20 UK pager channels & save active freqs.");
+                                 : (poc.last_baud == 1600 && flx.frames > 0)
+                                     ? "FLEX 1600 locked on idle frames - waiting for a page burst...\n(Tap SAVED to jump to 153.3500 POCSAG or DAPNET 439.9875)"
+                                     : "AUTO 512/1200/2400 POCSAG + FLEX 1600 ready!\nTap SCAN UK to sweep 20 UK pager channels & save active freqs.");
         } else {
             for (int i = 0; i < poc.msg_count && p < (int)sizeof(out) - 96; i++) {
                 p += lv_snprintf(out + p, (size_t)((int)sizeof(out) - p),
@@ -1067,5 +1074,186 @@ void wefax_ui_update(void)
     if (wf_shown_dirty != wf.dirty) {
         wf_shown_dirty = wf.dirty;
         lv_obj_invalidate(wf_canvas);
+    }
+}
+
+/* ============================================================================
+ * 5. SD CARD FILE MANAGER (SET -> SD Card: view & delete logs / pictures)
+ * ============================================================================ */
+#define SD_MAX_FILES 40
+#define SD_ROWS      6
+
+struct sd_item {
+    char name[14];
+    uint32_t size;
+    uint8_t is_dir;
+    uint8_t is_sys;
+};
+
+static struct {
+    struct sd_item items[SD_MAX_FILES];
+    int count;
+    int sel, top;
+    volatile int want_scan;
+    volatile int want_del;
+    char del_name[14];
+    volatile uint32_t seq;
+} sdm;
+
+static lv_obj_t *sd_status, *sd_row[SD_ROWS], *sd_row_lbl[SD_ROWS];
+static uint32_t sd_shown_seq;
+
+static int sd_is_protected(const char *n)
+{
+    static const char *const prot[] = {
+        "APP.BIN", "BOOT.BIN", "FPGA.BIN", "DSPPROG.BIN",
+        "WIFI.TXT", "SETTINGS.BIN", "MEMS.BIN", "705E140.DAT"
+    };
+    for (int i = 0; i < (int)(sizeof prot / sizeof prot[0]); i++)
+        if (!strcmp(n, prot[i])) return 1;
+    return 0;
+}
+
+static void sd_dir_cb(const char *name, uint32_t size, int is_dir, void *ctx)
+{
+    (void)ctx;
+    if (is_dir || sdm.count >= SD_MAX_FILES)
+        return;
+    struct sd_item *it = &sdm.items[sdm.count++];
+    m_strcopy(it->name, name, sizeof it->name);
+    it->size = size;
+    it->is_dir = (uint8_t)is_dir;
+    it->is_sys = (uint8_t)sd_is_protected(name);
+}
+
+static void sd_file_poll(void)
+{
+    if (sdm.want_del) {
+        sdm.want_del = 0;
+        if (sdm.del_name[0] && !sd_is_protected(sdm.del_name))
+            fat_delete(ic705_dir, sdm.del_name);
+        sdm.del_name[0] = 0;
+        sdm.want_scan = 1;
+    }
+    if (sdm.want_scan) {
+        sdm.want_scan = 0;
+        sdm.count = 0;
+        fat_dir(ic705_dir, sd_dir_cb, 0);
+        if (sdm.sel >= sdm.count) sdm.sel = sdm.count > 0 ? sdm.count - 1 : 0;
+        if (sdm.top > sdm.sel) sdm.top = sdm.sel;
+        sdm.seq++;
+    }
+}
+
+static void on_sd_row(lv_event_t *e)
+{
+    int idx = sdm.top + (int)(intptr_t)lv_event_get_user_data(e);
+    if (idx >= 0 && idx < sdm.count) {
+        sdm.sel = idx;
+        sdm.seq++;
+    }
+}
+
+static void on_sd_up(lv_event_t *e)
+{
+    (void)e;
+    if (sdm.sel > 0) sdm.sel--;
+    if (sdm.sel < sdm.top) sdm.top = sdm.sel;
+    sdm.seq++;
+}
+
+static void on_sd_dn(lv_event_t *e)
+{
+    (void)e;
+    if (sdm.sel + 1 < sdm.count) sdm.sel++;
+    if (sdm.sel >= sdm.top + SD_ROWS) sdm.top = sdm.sel - SD_ROWS + 1;
+    sdm.seq++;
+}
+
+static void on_sd_refresh(lv_event_t *e)
+{
+    (void)e;
+    sdm.want_scan = 1;
+}
+
+static void on_sd_delete(lv_event_t *e)
+{
+    (void)e;
+    if (sdm.count <= 0 || sdm.sel < 0 || sdm.sel >= sdm.count)
+        return;
+    const struct sd_item *it = &sdm.items[sdm.sel];
+    if (it->is_sys) {
+        menu_ui_note("System file protected!");
+        return;
+    }
+    m_strcopy(sdm.del_name, it->name, sizeof sdm.del_name);
+    sdm.want_del = 1;
+    char msg[40];
+    lv_snprintf(msg, sizeof msg, "Deleted %s", it->name);
+    menu_ui_note(msg);
+}
+
+void sd_ui_open(lv_obj_t *parent)
+{
+    sdm.sel = sdm.top = 0;
+    sdm.want_scan = 1;
+    sd_shown_seq = sdm.seq - 1;
+
+    small_btn(parent,  12, 34,  76, 26, "UP",      on_sd_up,      0, 0);
+    small_btn(parent,  94, 34,  76, 26, "DOWN",    on_sd_dn,      0, 0);
+    small_btn(parent, 176, 34,  96, 26, "REFRESH", on_sd_refresh, 0, 0);
+    lv_obj_t *del = small_btn(parent, 278, 34, 110, 26, "DELETE FILE", on_sd_delete, 0, 0);
+    lv_obj_set_style_border_color(del, ui_c(UI_RED), 0);
+
+    sd_status = ui_text(parent, &ui_font_semi_12, UI_CYAN, "Reading \\IC-705\\ on SD...");
+    lv_obj_set_pos(sd_status, 12, 65);
+
+    lv_obj_t *box = ui_box(parent, 12, 84, 456, 158);
+    ui_panel_style(box, 5, UI_BG0, UI_PANEL, UI_EDGE);
+    for (int r = 0; r < SD_ROWS; r++) {
+        sd_row[r] = ui_box(box, 4, 4 + r * 25, 448, 24);
+        lv_obj_set_style_bg_color(sd_row[r], ui_c(UI_KEY_HI), 0);
+        lv_obj_set_style_radius(sd_row[r], 3, 0);
+        lv_obj_add_flag(sd_row[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(sd_row[r], on_sd_row, LV_EVENT_CLICKED, (void *)(intptr_t)r);
+        sd_row_lbl[r] = ui_text(sd_row[r], &ui_font_semi_12, UI_FG, "");
+        lv_obj_set_pos(sd_row_lbl[r], 6, 4);
+    }
+}
+
+void sd_ui_close(void)
+{
+    sd_status = 0;
+    for (int r = 0; r < SD_ROWS; r++) sd_row[r] = sd_row_lbl[r] = 0;
+}
+
+void sd_ui_update(void)
+{
+    if (!sd_status || sd_shown_seq == sdm.seq)
+        return;
+    sd_shown_seq = sdm.seq;
+    char st[64];
+    lv_snprintf(st, sizeof st, "\\IC-705\\  |  %d files  (tap a file + DELETE to remove)", sdm.count);
+    lv_label_set_text(sd_status, st);
+    for (int r = 0; r < SD_ROWS; r++) {
+        int i = sdm.top + r;
+        if (i < sdm.count) {
+            const struct sd_item *it = &sdm.items[i];
+            char line[64];
+            if (it->size >= 1024u)
+                lv_snprintf(line, sizeof line, "%-14s  %6lu KB  %s",
+                            it->name, (unsigned long)((it->size + 512u) / 1024u),
+                            it->is_sys ? "[SYS PROTECTED]" : "[LOG/DATA]");
+            else
+                lv_snprintf(line, sizeof line, "%-14s  %6lu B   %s",
+                            it->name, (unsigned long)it->size,
+                            it->is_sys ? "[SYS PROTECTED]" : "[LOG/DATA]");
+            lv_label_set_text(sd_row_lbl[r], line);
+            lv_obj_set_style_text_color(sd_row_lbl[r], ui_c(it->is_sys ? UI_DIM : UI_FG), 0);
+            lv_obj_set_style_bg_opa(sd_row[r], i == sdm.sel ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+        } else {
+            lv_label_set_text(sd_row_lbl[r], "");
+            lv_obj_set_style_bg_opa(sd_row[r], LV_OPA_TRANSP, 0);
+        }
     }
 }

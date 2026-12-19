@@ -272,6 +272,7 @@ static const char *const set_groups[] = {
 #define SET_TIME 8                      /* "Time Set": its page (P_TIME) */
 #define SET_BT   9                      /* "Bluetooth Set": toggle BT on/off */
 #define SET_WLAN 10                     /* "WLAN Set": its page (P_WLAN, wifi_ui.c) */
+#define SET_SD   11                     /* "SD Card": File Manager (P_SD, pocsag_wefax.c) */
 #define SET_BATT 13                     /* "Battery": its page (P_BATT, battery_ui.c) */
 
 /* the QUICK MENU's items */
@@ -280,7 +281,7 @@ enum { Q_HISTORY, Q_CALL, Q_N };
 /* ------------------------------------------------------------ the pages */
 
 enum page { P_NONE, P_MENU1, P_MENU2, P_SET, P_QUICK, P_GPS, P_TIME, P_FUNC, P_REF, P_WLAN, P_BATT,
-            P_MYST, P_WEFAX, P_POCSAG, P_MEMORY, P_ACARS, P_APRS, P_CWNAV, P_SSTV, P_PIC, P_FT8 };
+            P_SD, P_MYST, P_WEFAX, P_POCSAG, P_MEMORY, P_ACARS, P_APRS, P_CWNAV, P_SSTV, P_PIC, P_FT8 };
 /* the pages that are lists */
 #define IS_LIST(p) ((p) == P_SET || (p) == P_QUICK || (p) == P_TIME || (p) == P_FUNC || (p) == P_MYST)
 #define ROWS 4
@@ -699,8 +700,8 @@ static void list_open(int i)
             else       { bt_start(); menu_ui_note("Bluetooth ON"); }
             return;
         }
-        if (i == SET_WLAN || i == SET_BATT) {
-            want(i == SET_WLAN ? P_WLAN : P_BATT);
+        if (i == SET_WLAN || i == SET_BATT || i == SET_SD) {
+            want(i == SET_WLAN ? P_WLAN : i == SET_BATT ? P_BATT : P_SD);
             return;
         }
         if (i == SET_TIME || i == SET_FUNC || i == SET_MYST) {
@@ -978,6 +979,8 @@ void menu_ui_update(int dv)
             wifi_ui_closed();
         if (pg.at == P_BATT)
             battery_ui_closed();
+        if (pg.at == P_SD)
+            sd_ui_close();
         if (pg.at == P_WEFAX)
             wefax_ui_close();
         if (pg.at == P_POCSAG)
@@ -1013,6 +1016,14 @@ void menu_ui_update(int dv)
                 build_wlan();
             else if (pg.at == P_BATT)
                 build_batt();
+            else if (pg.at == P_SD) {
+                pg.root = ui_box(lv_screen_active(), 0, TOP, LV_HOR_RES, LV_VER_RES - TOP);
+                ui_panel_style(pg.root, 0, UI_BG0, UI_BG0, UI_BG0);
+                lv_obj_t *bar = ui_box(pg.root, 0, 0, LV_HOR_RES, BAR_H);
+                ui_panel_style(bar, 0, UI_PANEL, UI_PANEL_HI, UI_EDGE);
+                lv_obj_center(ui_text(bar, &ui_font_bold_16, UI_FG, "SD CARD FILES"));
+                sd_ui_open(pg.root);
+            }
             else if (pg.at == P_WEFAX)
                 build_wefax();
             else if (pg.at == P_POCSAG)
@@ -1047,6 +1058,8 @@ void menu_ui_update(int dv)
         wifi_ui_update();
     if (pg.at == P_BATT)
         battery_ui_update();
+    if (pg.at == P_SD)
+        sd_ui_update();
     if (pg.at == P_WEFAX)
         wefax_ui_update();
     if (pg.at == P_POCSAG)

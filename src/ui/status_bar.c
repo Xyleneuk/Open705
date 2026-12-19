@@ -6,10 +6,11 @@
 #include "status_bar.h"
 #include "theme.h"
 
-enum icon { I_GPS, I_WIFI, I_BT, I_USB, I_SD, I_COUNT };
+enum icon { I_BATT, I_GPS, I_WIFI, I_BT, I_USB, I_SD, I_COUNT };
 
 /* each icon's box: x on the bar, width (all 18 high, from y 2) */
 static const struct { int x, w; } boxes[I_COUNT] = {
+    [I_BATT] = { 86, 28 },
     [I_GPS] = { 202, 16 }, [I_WIFI] = { 222, 18 }, [I_BT] = { 244, 10 },
     [I_USB] = { 380, 12 }, [I_SD] = { 396, 12 },
 };
@@ -92,6 +93,29 @@ static void draw(enum icon which, const struct ui_status *s)
     static const uint32_t sd_c[] = { UI_FAINT, UI_GREEN, UI_AMBER, UI_RED };
 
     switch (which) {
+    case I_BATT: {                      /* battery shell + fill + charging lightning bolt */
+        int v = s->volts_x10;
+        uint32_t col = s->charging ? UI_AMBER : (v > 0 && v < 68) ? UI_RED :
+                       (v > 0 && v < 74) ? UI_AMBER : UI_GREEN;
+        icol = ui_c(col);
+        /* Battery outline: x=1..16, y=4..14 + positive nub x=17..18, y=7..11 */
+        ln(1, 4, 16, 4, 2, 0);
+        ln(1, 14, 16, 14, 2, 0);
+        ln(1, 4, 1, 14, 2, 0);
+        ln(16, 4, 16, 14, 2, 0);
+        dot(17, 7, 2, 5);
+        /* Fill bar proportional to 6.4V..8.4V (or full if ext_pwr) */
+        int fill = s->ext_pwr ? 11 : (v < 64 ? 1 : v >= 84 ? 11 : 1 + ((v - 64) * 10) / 20);
+        dot(3, 6, fill, 6);
+        /* Bright lightning bolt at x=21..27 whenever actively charging! */
+        if (s->charging) {
+            icol = ui_c(0xFFE040);
+            ln(25, 2, 21, 9, 2, 1);
+            ln(21, 9, 26, 9, 2, 1);
+            ln(26, 9, 22, 16, 2, 1);
+        }
+        break;
+    }
     case I_GPS:                         /* stock's satellite: two panels, the body, the dish */
         icol = ui_c(gps_c[s->gps]);
         ln(2, 3, 5, 6, 4, 0);
@@ -216,6 +240,8 @@ void ui_status_bar_set(lv_obj_t *o, const struct ui_status *s)
             lv_label_set_text_fmt(b->clock, "%d:%02d%s", h12, s->minutes % 60, h24 >= 12 ? "PM" : "AM");
         }
     }
+    if (b->first || s->volts_x10 != was->volts_x10 || s->charging != was->charging || s->ext_pwr != was->ext_pwr)
+        lv_obj_invalidate(b->icon[I_BATT]);
     if (b->first || s->gps != was->gps)
         lv_obj_invalidate(b->icon[I_GPS]);
     if (b->first || s->wifi != was->wifi || s->wifi_bars != was->wifi_bars)
