@@ -75,6 +75,25 @@ static const uint32_t uk_pager_freqs[] = {
 };
 #define UK_PAGER_N ((int)(sizeof uk_pager_freqs / sizeof uk_pager_freqs[0]))
 
+/* Motorola FLEX 1600 bps 2-FSK decoder state (runs alongside POCSAG in AUTO!) */
+#define FLEX_SYNC1_1600_2   0x78F35939u /* ~A1 (~0x870C) + ~B (~0xA6C6) */
+#define FLEX_SYNC1_1600_2I  0x870CA6C6u /* inverted discriminator polarity */
+
+static struct {
+    int last_bit;
+    uint32_t phase;
+    uint32_t shift;
+    int state;                          /* 0=hunt, 1=FIW, 2=sync2, 3=blocks */
+    int inv;
+    int bit_cnt;
+    int blk_idx;                        /* 0..10 (11 blocks x 8 words = 88 words) */
+    uint32_t fiw;
+    uint32_t blk_w[8];
+    uint32_t frame_w[88];
+    volatile uint32_t frames;
+    volatile uint8_t cur_cyc, cur_frm;
+} flx;
+
 static struct pager_store pagers __attribute__((aligned(4)));
 static volatile int pagers_loaded, pagers_dirty;
 
@@ -319,6 +338,176 @@ static void pocsag_reset_decoders(void)
         memset(&poc.dec[i], 0, sizeof poc.dec[i]);
         poc.dec[i].baud = bauds[i];
     }
+    memset(&flx, 0, sizeof flx);
+}
+
+/* ---- Motorola FLEX 1600/2-FSK BCH(31,21) & Frame Parser ---- */
+static uint32_t rev32(uint32_t v)
+{
+    uint32_t r = 0;
+    for (int i = 0; i < 32; i++) r = (r << 1) | ((v >> i) & 1u);
+    return r;
+}
+
+static int flex_bch_repair(uint32_t *cw)
+{
+    uint32_t rev = rev32(*cw);
+    if (!bch_repair(&rev))
+        return 0;
+    *cw = rev32(rev);
+    return 1;
+}
+
+static void flex_push_msg(uint32_t capcode, const char *txt)
+{
+    if (!txt[0]) return;
+    int n = poc.msg_count < POCSAG_MAX_MSGS ? poc.msg_count : POCSAG_MAX_MSGS - 1;
+    for (int i = n; i > 0; i--)
+        poc.msgs[i] = poc.msgs[i - 1];
+    poc.msgs[0].ric = capcode;
+    poc.msgs[0].hz = radio.hz;
+    poc.msgs[0].func = 9;               /* 9 = FLEX */
+    poc.msgs[0].inv = (uint8_t)flx.inv;
+    poc.msgs[0].baud = 1600;
+    m_strcopy(poc.msgs[0].text, txt, POCSAG_MSG_LEN);
+    if (poc.msg_count < POCSAG_MAX_MSGS)
+        poc.msg_count++;
+    poc.last_baud = 1600;
+    poc.last_inv = flx.inv;
+    pager_record_hit(radio.hz, 1600, flx.inv, 1, capcode);
+}
+
+static void flex_parse_frame(void)
+{
+    uint32_t biw = flx.frame_w[0];
+    if (!flex_bch_repair(&biw))
+        return;
+    int addr_start = (int)((biw >> 8) & 3u) + 1;
+    int vec_start  = (int)((biw >> 10) & 0x3Fu);
+    if (vec_start <= addr_start || vec_start >= 87)
+        return;
+
+    for (int i = addr_start; i < vec_start; i++) {
+        uint32_t aw = flx.frame_w[i];
+        if (!flex_bch_repair(&aw)) continue;
+        uint32_t a21 = aw & 0x1FFFFFu;
+        if (a21 == 0 || a21 == 0x1FFFFFu) continue;     /* idle */
+
+        uint32_t cap = 0;
+        int vi = vec_start + (i - addr_start);
+        int is_long = (a21 <= 0x008000u || a21 >= 0x1E8000u);
+        if (is_long) {
+            if (i + 1 >= vec_start) break;
+            uint32_t aw2 = flx.frame_w[i + 1];
+            if (!flex_bch_repair(&aw2)) { i++; continue; }
+            uint32_t b21 = (aw2 & 0x1FFFFFu) ^ 0x1FFFFFu;
+            cap = b21 * 32768u + a21 + 2068480u;
+            i++;                        /* long address consumes 2 words */
+        } else {
+            cap = a21 - 32768u;
+        }
+        if (vi >= 88) break;
+        uint32_t vw = flx.frame_w[vi];
+        if (!flex_bch_repair(&vw)) continue;
+
+        int vtype = (int)((vw >> 4) & 7u);
+        int mstart = (int)((vw >> 7) & 0x7Fu);
+        if (vtype == 5) {               /* Alphanumeric FLEX message */
+            int mlen = (int)((vw >> 14) & 0x7Fu);
+            if (mstart < vec_start || mstart >= 88 || mlen < 2) continue;
+            char txt[POCSAG_MSG_LEN];
+            int tl = 0;
+            for (int k = 1; k < mlen && (mstart + k) < 88 && tl < POCSAG_MSG_LEN - 1; k++) {
+                uint32_t mw = flx.frame_w[mstart + k];
+                if (!flex_bch_repair(&mw)) continue;
+                int c0 = (k == 1) ? 1 : 0; /* skip signature byte in word 1 */
+                for (int c = c0; c < 3 && tl < POCSAG_MSG_LEN - 1; c++) {
+                    uint8_t ch = (uint8_t)((mw >> (c * 7)) & 0x7Fu);
+                    if (ch == 0x03 || ch == 0x04 || ch == 0x00) break;
+                    if (ch >= 0x20 && ch <= 0x7E) txt[tl++] = (char)ch;
+                    else if ((ch == '\r' || ch == '\n') && tl > 0) txt[tl++] = ' ';
+                }
+            }
+            txt[tl] = 0;
+            if (tl > 0) flex_push_msg(cap, txt);
+        } else if (vtype == 3 || vtype == 4) {  /* Numeric FLEX message */
+            int mlen = (int)((vw >> 14) & 7u) + 1;
+            if (mstart < vec_start || mstart >= 88) continue;
+            static const char nbcd[16] = "0123456789 U -][";
+            char txt[POCSAG_MSG_LEN];
+            int tl = 0;
+            for (int k = 0; k < mlen && (mstart + k) < 88 && tl < POCSAG_MSG_LEN - 1; k++) {
+                uint32_t mw = flx.frame_w[mstart + k];
+                if (!flex_bch_repair(&mw)) continue;
+                int start_nib = (k == 0) ? 1 : 0;
+                for (int nib = start_nib; nib < 5 && tl < POCSAG_MSG_LEN - 1; nib++) {
+                    uint32_t v = (mw >> (nib * 4)) & 0xFu;
+                    txt[tl++] = nbcd[v];
+                }
+            }
+            while (tl > 0 && txt[tl - 1] == ' ') tl--;
+            txt[tl] = 0;
+            if (tl > 0) flex_push_msg(cap, txt);
+        }
+    }
+}
+
+static void flex_bit(int raw_bit)
+{
+    flx.shift = (flx.shift << 1) | (uint32_t)(raw_bit & 1);
+    if (flx.state == 0) {
+        if (__builtin_popcount(flx.shift ^ FLEX_SYNC1_1600_2) <= 1) {
+            flx.state = 1; flx.inv = 0; flx.bit_cnt = 0; flx.fiw = 0;
+        } else if (__builtin_popcount(flx.shift ^ FLEX_SYNC1_1600_2I) <= 1) {
+            flx.state = 1; flx.inv = 1; flx.bit_cnt = 0; flx.fiw = 0;
+        }
+        return;
+    }
+    uint32_t b = (uint32_t)(flx.inv ? (raw_bit ^ 1) : raw_bit) & 1u;
+    if (flx.state == 1) {               /* 32-bit FIW (LSB-first) */
+        flx.fiw |= b << flx.bit_cnt;
+        if (++flx.bit_cnt == 32) {
+            uint32_t f = flx.fiw;
+            if (flex_bch_repair(&f)) {
+                flx.cur_cyc = (uint8_t)((f >> 4) & 0x0Fu);
+                flx.cur_frm = (uint8_t)((f >> 8) & 0x7Fu);
+                flx.frames++;
+                poc.syncs++;
+                poc.words++;
+                poc.last_baud = 1600;
+                poc.last_inv = flx.inv;
+                pager_record_hit(radio.hz, 1600, flx.inv, 0, 0);
+                flx.state = 2;
+                flx.bit_cnt = 0;
+            } else {
+                flx.state = 0;
+            }
+        }
+    } else if (flx.state == 2) {        /* 40-bit Sync 2 (25 ms @ 1600 bps) */
+        if (++flx.bit_cnt == 40) {
+            flx.state = 3;
+            flx.bit_cnt = 0;
+            flx.blk_idx = 0;
+            memset(flx.blk_w, 0, sizeof flx.blk_w);
+        }
+    } else if (flx.state == 3) {        /* 11 blocks x 8 words x 32 bits interleaved */
+        int w = flx.bit_cnt & 7;
+        int k = flx.bit_cnt >> 3;
+        flx.blk_w[w] |= b << k;
+        if (++flx.bit_cnt == 256) {
+            for (int j = 0; j < 8; j++) {
+                uint32_t cw = flx.blk_w[j];
+                if (flex_bch_repair(&cw)) poc.words++;
+                flx.frame_w[flx.blk_idx * 8 + j] = cw;
+            }
+            memset(flx.blk_w, 0, sizeof flx.blk_w);
+            flx.bit_cnt = 0;
+            if (++flx.blk_idx == 11) {
+                flex_parse_frame();
+                flx.state = 0;
+            }
+        }
+    }
 }
 
 static void pocsag_sample(int16_t s)
@@ -327,6 +516,7 @@ static void pocsag_sample(int16_t s)
     poc.dc += (((int32_t)s << 8) - poc.dc) >> 9;
     int bit = (s > (poc.dc >> 8)) ? 1 : 0;
 
+    /* 1. Parallel POCSAG 512 / 1200 / 2400 bps */
     for (int i = 0; i < 3; i++) {
         struct poc_dec *d = &poc.dec[i];
         if (poc.baud && poc.baud != d->baud)
@@ -342,6 +532,20 @@ static void pocsag_sample(int16_t s)
         if (d->phase >= 0x10000u) {
             d->phase -= 0x10000u;
             pocsag_bit(d, bit);
+        }
+    }
+
+    /* 2. Parallel Motorola FLEX 1600 bps 2-FSK (runs whenever AUTO or 1600!) */
+    if (!poc.baud || poc.baud == 1600) {
+        if (bit != flx.last_bit) {
+            flx.last_bit = bit;
+            int32_t err = (int32_t)flx.phase - 0x8000;
+            flx.phase = (uint32_t)((int32_t)flx.phase - (err >> 2));
+        }
+        flx.phase += ((1600u << 16) / AUDIO_FS);
+        if (flx.phase >= 0x10000u) {
+            flx.phase -= 0x10000u;
+            flex_bit(bit);
         }
     }
 }
@@ -583,11 +787,12 @@ static void on_poc_saved(lv_event_t *e)
 static void on_poc_baud(lv_event_t *e)
 {
     (void)e;
-    poc.baud = poc.baud == 0 ? 1200 : poc.baud == 1200 ? 512 : poc.baud == 512 ? 2400 : 0;
+    poc.baud = poc.baud == 0 ? 1200 : poc.baud == 1200 ? 1600 : poc.baud == 1600 ? 512 : poc.baud == 512 ? 2400 : 0;
     pocsag_reset_decoders();
     if (poc_baud_lbl) {
         char t[16];
         if (!poc.baud) lv_snprintf(t, sizeof t, "AUTO");
+        else if (poc.baud == 1600) lv_snprintf(t, sizeof t, "FLEX");
         else lv_snprintf(t, sizeof t, "%d bps", poc.baud);
         lv_label_set_text(poc_baud_lbl, t);
     }
@@ -668,7 +873,7 @@ void pocsag_ui_update(void)
         lv_label_set_text(poc_saved_lbl, sv);
     }
 
-    int any_sync = poc.dec[0].synced || poc.dec[1].synced || poc.dec[2].synced;
+    int any_sync = poc.dec[0].synced || poc.dec[1].synced || poc.dec[2].synced || (flx.state > 0);
     char st[96];
     if (poc.scanning) {
         uint32_t rem = ((int32_t)(poc.scan_next_ms - lv_tick_get()) > 0)
@@ -677,6 +882,12 @@ void pocsag_ui_update(void)
                     (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 100),
                     poc.scan_idx + 1, UK_PAGER_N, (unsigned long)rem,
                     (unsigned long)pagers.count, (unsigned long)poc.words);
+    } else if (poc.last_baud == 1600) {
+        lv_snprintf(st, sizeof st, "%lu.%04lu FM | FLEX 1600%c C%u/F%03u | frm %lu ok %lu",
+                    (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 100),
+                    poc.last_inv ? 'I' : 'N',
+                    (unsigned)flx.cur_cyc, (unsigned)flx.cur_frm,
+                    (unsigned long)flx.frames, (unsigned long)poc.words);
     } else {
         lv_snprintf(st, sizeof st, "%lu.%04lu FM | %s %d%c | sync %lu ok %lu err %lu",
                     (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 100),
