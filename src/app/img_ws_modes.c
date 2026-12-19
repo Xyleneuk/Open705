@@ -456,14 +456,32 @@ static const struct ham_pfx ham_pfxs[] = {
     {"G",  "UK", 0x012169, 0xFFFFFF, 0xC8102E}, {"M",  "UK", 0x012169, 0xFFFFFF, 0xC8102E},
     {"2E", "UK", 0x012169, 0xFFFFFF, 0xC8102E}, {"EI", "IE", 0x169B62, 0xFFFFFF, 0xFF883E},
     {"DL", "DE", 0x111111, 0xDD0000, 0xFFCE00}, {"DF", "DE", 0x111111, 0xDD0000, 0xFFCE00},
-    {"DK", "DE", 0x111111, 0xDD0000, 0xFFCE00}, {"F",  "FR", 0x0055A4, 0xFFFFFF, 0xEF4135},
-    {"PA", "NL", 0xAE1C28, 0xFFFFFF, 0x21468B}, {"ON", "BE", 0x111111, 0xFDDA24, 0xEF3340},
-    {"EA", "ES", 0xAA151B, 0xF1BF00, 0xAA151B}, {"I",  "IT", 0x009246, 0xFFFFFF, 0xCE2B37},
-    {"HB", "CH", 0xD52B1E, 0xFFFFFF, 0xD52B1E}, {"SM", "SE", 0x006AA7, 0xFECC00, 0x006AA7},
-    {"SP", "PL", 0xFFFFFF, 0xDC143C, 0xDC143C}, {"K",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234},
-    {"W",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234}, {"N",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234},
+    {"DK", "DE", 0x111111, 0xDD0000, 0xFFCE00}, {"DJ", "DE", 0x111111, 0xDD0000, 0xFFCE00},
+    {"DO", "DE", 0x111111, 0xDD0000, 0xFFCE00}, {"DB", "DE", 0x111111, 0xDD0000, 0xFFCE00},
+    {"F",  "FR", 0x0055A4, 0xFFFFFF, 0xEF4135}, {"PA", "NL", 0xAE1C28, 0xFFFFFF, 0x21468B},
+    {"PD", "NL", 0xAE1C28, 0xFFFFFF, 0x21468B}, {"PE", "NL", 0xAE1C28, 0xFFFFFF, 0x21468B},
+    {"ON", "BE", 0x111111, 0xFDDA24, 0xEF3340}, {"EA", "ES", 0xAA151B, 0xF1BF00, 0xAA151B},
+    {"EB", "ES", 0xAA151B, 0xF1BF00, 0xAA151B}, {"EC", "ES", 0xAA151B, 0xF1BF00, 0xAA151B},
+    {"EG", "ES", 0xAA151B, 0xF1BF00, 0xAA151B}, {"CT", "PT", 0x006600, 0xFFCC00, 0xFF0000},
+    {"I",  "IT", 0x009246, 0xFFFFFF, 0xCE2B37}, {"HB", "CH", 0xD52B1E, 0xFFFFFF, 0xD52B1E},
+    {"OE", "AT", 0xED2939, 0xFFFFFF, 0xED2939}, {"SM", "SE", 0x006AA7, 0xFECC00, 0x006AA7},
+    {"LA", "NO", 0xBA0C2F, 0xFFFFFF, 0x00205B}, {"OH", "FI", 0xFFFFFF, 0x003580, 0xFFFFFF},
+    {"OZ", "DK", 0xC60C30, 0xFFFFFF, 0xC60C30}, {"SP", "PL", 0xFFFFFF, 0xDC143C, 0xDC143C},
+    {"SQ", "PL", 0xFFFFFF, 0xDC143C, 0xDC143C}, {"OK", "CZ", 0xFFFFFF, 0x11457E, 0xD7141A},
+    {"OM", "SK", 0xFFFFFF, 0x0B4EA2, 0xEE1C25}, {"HA", "HU", 0xCD2A3E, 0xFFFFFF, 0x436F4D},
+    {"9A", "HR", 0xFF0000, 0xFFFFFF, 0x171796}, {"S5", "SI", 0xFFFFFF, 0x005CE6, 0xED1C24},
+    {"YU", "RS", 0xC6363C, 0x0C4076, 0xFFFFFF}, {"YO", "RO", 0x002B7F, 0xFCD116, 0xCE1126},
+    {"LZ", "BG", 0xFFFFFF, 0x00966E, 0xD62612}, {"SV", "GR", 0x0D5EAF, 0xFFFFFF, 0x0D5EAF},
+    {"TA", "TR", 0xE30A17, 0xFFFFFF, 0xE30A17}, {"UR", "UA", 0x0057B7, 0xFFD700, 0xFFD700},
+    {"UT", "UA", 0x0057B7, 0xFFD700, 0xFFD700}, {"US", "UA", 0x0057B7, 0xFFD700, 0xFFD700},
+    {"UA", "RU", 0xFFFFFF, 0x0039A6, 0xD52B1E}, {"RA", "RU", 0xFFFFFF, 0x0039A6, 0xD52B1E},
+    {"K",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234}, {"W",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234},
+    {"N",  "US", 0x3C3B6E, 0xFFFFFF, 0xB22234}, {"AA", "US", 0x3C3B6E, 0xFFFFFF, 0xB22234},
     {"VA", "CA", 0xFF0000, 0xFFFFFF, 0xFF0000}, {"VE", "CA", 0xFF0000, 0xFFFFFF, 0xFF0000},
-    {"JA", "JP", 0xFFFFFF, 0xBC002D, 0xFFFFFF}, {"VK", "AU", 0x00008B, 0xFFFFFF, 0xFF0000},
+    {"JA", "JP", 0xFFFFFF, 0xBC002D, 0xFFFFFF}, {"JF", "JP", 0xFFFFFF, 0xBC002D, 0xFFFFFF},
+    {"JH", "JP", 0xFFFFFF, 0xBC002D, 0xFFFFFF}, {"JR", "JP", 0xFFFFFF, 0xBC002D, 0xFFFFFF},
+    {"VK", "AU", 0x00008B, 0xFFFFFF, 0xFF0000}, {"ZL", "NZ", 0x00247D, 0xFFFFFF, 0xCC142B},
+    {"PY", "BR", 0x009C3B, 0xFFDF00, 0x002776}, {"LU", "AR", 0x74ACDF, 0xFFFFFF, 0x74ACDF},
 };
 
 static const struct ham_pfx *lookup_ham(const char *call)
@@ -524,16 +542,25 @@ const char *qso_log_get_adif(uint32_t *out_len)
     return adif_len ? adif_buf : "Open705 ADIF QSO Log <EOH>\r\n";
 }
 
-static lv_obj_t *f8_slot_lbl, *f8_slot_bar, *f8_tx_box, *f8_tx_lbl;
+static lv_obj_t *f8_parent, *f8_slot_lbl, *f8_slot_bar, *f8_tx_box, *f8_tx_lbl;
+static lv_obj_t *f8_auto_btn_lbl, *f8_auto_pop;
 static lv_obj_t *f8_rbox[FT8_ROWS], *f8_rlbl[FT8_ROWS];
 static lv_obj_t *f8_f1[FT8_ROWS], *f8_f2[FT8_ROWS], *f8_f3[FT8_ROWS], *f8_fv[FT8_ROWS];
 static volatile int f8_open;
 static int f8_submode;                  /* 0:FT8, 1:FT4, 2:JS8Call */
 static int f8_tx_slot;                  /* 0: Slot A (Even 00/30), 1: Slot B (Odd 15/45) */
+/* f8_auto_qso modes:
+ * 0 = OFF (RX only)
+ * 1 = CALL CQ (call CQ & auto-complete callers)
+ * 2 = CHASE STRONGEST (pick strongest unworked CQ, auto-complete)
+ * 3 = CHASE WEAKEST (pick weakest/DX unworked CQ, auto-complete)
+ * 4 = AUTO (chase strongest CQ if heard, else call CQ) */
 static int f8_auto_qso, f8_arm_once, f8_last_slot = -1, f8_rx_slot = -1;
+static int f8_rx_slot_seq;              /* increments each RX slot so chase picks from latest batch */
 static char f8_last_grid[8];
 static char f8_last_tx[40];
 static struct ft8_rx_row f8_rows[FT8_HIST];
+static int f8_row_seq[FT8_HIST];
 static volatile int f8_row_n;
 static int f8_scroll;
 static char f8_target[12];
@@ -544,6 +571,17 @@ static int f8_worked_n;
 static uint32_t f8_tx_tones[110];
 static float f8_sig_rms;
 static uint32_t f8_tx_cnt, f8_rx_cnt;
+
+static const char *const f8_auto_short[5] = {
+    "AUTO:OFF", "AUTO:CQ", "AUTO:STR", "AUTO:WK", "AUTO:ALL"
+};
+static const char *const f8_auto_names[5] = {
+    "OFF (RX Only)",
+    "CALL CQ (Answer Callers)",
+    "CHASE STRONGEST CQ",
+    "CHASE WEAKEST / DX CQ",
+    "AUTO (Strongest -> CQ)"
+};
 
 static const uint8_t ft8_costas[7] = { 3, 1, 4, 0, 6, 5, 2 };
 static const uint8_t js8_costas[7] = { 0, 6, 2, 3, 5, 4, 1 };
@@ -566,12 +604,16 @@ static void f8_push_row(const char *call, const char *msg, int snr, int hz, int 
 {
     if (f8_row_n >= FT8_HIST) {
         memmove(&f8_rows[0], &f8_rows[1], sizeof(f8_rows[0]) * (FT8_HIST - 1));
+        memmove(&f8_row_seq[0], &f8_row_seq[1], sizeof(f8_row_seq[0]) * (FT8_HIST - 1));
         f8_row_n = FT8_HIST - 1;
     }
+    int slot_ds = (f8_submode == 1) ? 75 : 150;
+    int ds = gps.time_ok ? ((gps.mm * 60 + gps.ss) * 10) : 0;
+    f8_row_seq[f8_row_n] = f8_rx_slot_seq;
     struct ft8_rx_row *r = &f8_rows[f8_row_n++];
     lv_snprintf(r->utc, sizeof r->utc, "%02d%02d%02d", gps.hh, gps.mm, gps.ss);
     r->snr = snr; r->hz = hz; r->is_cq = is_cq;
-    r->rx_slot_par = (gps.ss / 15) & 1;
+    r->rx_slot_par = ((ds / slot_ds) & 1) ^ 1; /* Decode finishes at start of next slot */
     struct settings s; settings_get(&s);
     const char *my = s.my_call[0] ? s.my_call : "N0CALL";
     size_t ml = strlen(my);
@@ -638,15 +680,31 @@ static void f8_on_rx(const char *call, const char *msg, int snr, int hz, int is_
         return;
     }
 
-    /* 2. Auto-chase fresh CQ stations when idle in AUTO QSO */
-    if (f8_auto_qso && is_cq && f8_stage == 0 && !f8_target[0] &&
-        call[0] && call[0] != '<' && strcmp(call, mycall) && !f8_is_worked(call)) {
-        m_strcopy(f8_target, call, sizeof f8_target);
-        f8_his_snr = snr;
-        f8_stage = 1;
-        f8_retries = 0;
-        if (f8_rx_slot >= 0) f8_tx_slot = !(f8_rx_slot & 1);
+    /* 2. Auto-chase selection is handled cleanly across the full decoded slot batch
+     *    in f8_pick_chase_target() right before TX so Strongest / Weakest compares ALL CQs! */
+}
+
+static int f8_pick_chase_target(int pick_weakest)
+{
+    struct settings s; settings_get(&s);
+    const char *mycall = s.my_call[0] ? s.my_call : "N0CALL";
+    int best = -1;
+    for (int i = 0; i < f8_row_n; i++) {
+        const struct ft8_rx_row *r = &f8_rows[i];
+        if (!r->is_cq || !r->call[0] || r->call[0] == '<') continue;
+        if (!strcmp(r->call, mycall) || f8_is_worked(r->call)) continue;
+        if (f8_rx_slot_seq - f8_row_seq[i] > 2) continue; /* Recent 2 slots only */
+        if (best < 0 ||
+            (pick_weakest ? (r->snr < f8_rows[best].snr) : (r->snr > f8_rows[best].snr)))
+            best = i;
     }
+    if (best < 0) return 0;
+    m_strcopy(f8_target, f8_rows[best].call, sizeof f8_target);
+    f8_his_snr = f8_rows[best].snr;
+    f8_stage = 1;
+    f8_retries = 0;
+    f8_tx_slot = f8_rows[best].rx_slot_par ^ 1;
+    return 1;
 }
 
 void img_ws_init(void)
@@ -756,8 +814,14 @@ static void f8_tune_band(int band)
 static void on_f8_mode(lv_event_t *e)
 {
     (void)e;
+    int band = -1;
+    if (radio.hz >= 7040000u && radio.hz <= 7090000u) band = 0;
+    else if (radio.hz >= 14070000u && radio.hz <= 14090000u) band = 1;
     f8_submode = (f8_submode + 1) % 3;
     ft8_engine_set_active(1, f8_submode == 1);
+    if (band >= 0) f8_tune_band(band);
+    static const char *const mn[3] = { "Mode: FT8 (15s)", "Mode: FT4 (7.5s)", "Mode: JS8 (15s)" };
+    menu_ui_note(mn[f8_submode]);
 }
 static void on_f8_slot(lv_event_t *e) { (void)e; f8_tx_slot = !f8_tx_slot; }
 static void on_f8_20m(lv_event_t *e)  { (void)e; f8_tune_band(1); }
@@ -766,16 +830,56 @@ static void on_f8_tx(lv_event_t *e)
 {
     (void)e;
     if (radio_dig_tx_busy() || f8_arm_once) {
-        radio_dig_tx_abort(); f8_auto_qso = 0; f8_arm_once = 0; menu_ui_note("TX Stopped");
+        radio_dig_tx_abort(); f8_auto_qso = 0; f8_arm_once = 0;
+        if (f8_auto_btn_lbl) lv_label_set_text(f8_auto_btn_lbl, f8_auto_short[0]);
+        menu_ui_note("TX Stopped");
     } else {
         f8_arm_once = 1; menu_ui_note("TX Armed (Next Slot)");
     }
 }
+static void f8_close_auto_pop(void)
+{
+    if (f8_auto_pop) { lv_obj_delete(f8_auto_pop); f8_auto_pop = NULL; }
+}
+static void on_f8_auto_pick(lv_event_t *e)
+{
+    int m = (int)(intptr_t)lv_event_get_user_data(e);
+    if (m < 0 || m > 4) m = 0;
+    f8_auto_qso = m;
+    if (m == 0) {
+        radio_dig_tx_abort();
+        f8_arm_once = 0;
+        f8_target[0] = 0;
+        f8_stage = 0;
+    } else if (m == 1) {
+        f8_target[0] = 0;
+        f8_stage = 0;
+    }
+    if (f8_auto_btn_lbl) lv_label_set_text(f8_auto_btn_lbl, f8_auto_short[m]);
+    f8_close_auto_pop();
+    menu_ui_note(f8_auto_names[m]);
+}
 static void on_f8_auto(lv_event_t *e)
 {
     (void)e;
-    f8_auto_qso = !f8_auto_qso;
-    menu_ui_note(f8_auto_qso ? "Auto-QSO + ADIF ON" : "Auto-QSO OFF");
+    if (f8_auto_pop) { f8_close_auto_pop(); return; }
+    if (!f8_parent) return;
+    f8_auto_pop = ui_box(f8_parent, 96, 18, 288, 138);
+    ui_panel_style(f8_auto_pop, 5, UI_BG0, UI_BG1, UI_CYAN);
+    lv_obj_t *hdr = ui_text(f8_auto_pop, &ui_font_semi_12, UI_AMBER, "AUTO QSO MODE (Tap to Select)");
+    lv_obj_set_pos(hdr, 10, 4);
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *b = ui_box(f8_auto_pop, 8, 21 + i * 22, 272, 20);
+        ui_tile_style(b, UI_TILE_NORMAL);
+        if (i == f8_auto_qso) {
+            lv_obj_set_style_bg_color(b, ui_c(0x143850), 0);
+            lv_obj_set_style_border_color(b, ui_c(0x40CEEC), 0);
+        }
+        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(b, on_f8_auto_pick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *l = ui_text(b, &ui_font_semi_12, i == f8_auto_qso ? UI_CYAN : UI_FG, f8_auto_names[i]);
+        lv_obj_center(l);
+    }
 }
 static void on_f8_up(lv_event_t *e) { (void)e; if (f8_scroll > 0) f8_scroll--; }
 static void on_f8_dn(lv_event_t *e)
@@ -793,7 +897,8 @@ static void on_f8_row(lv_event_t *e)
         f8_stage = 1;
         f8_retries = 0;
         f8_tx_slot = f8_rows[idx].rx_slot_par ^ 1; /* Transmit on opposite slot! */
-        f8_auto_qso = 1;
+        if (f8_auto_qso == 0) f8_auto_qso = 2;     /* Auto-complete QSO */
+        if (f8_auto_btn_lbl) lv_label_set_text(f8_auto_btn_lbl, f8_auto_short[f8_auto_qso]);
         char n[40]; lv_snprintf(n, sizeof n, "Calling %s (Slot %s)", f8_target, f8_tx_slot ? "B" : "A");
         menu_ui_note(n);
     }
@@ -801,6 +906,8 @@ static void on_f8_row(lv_event_t *e)
 
 void ft8_ui_open(lv_obj_t *parent)
 {
+    f8_parent = parent;
+    f8_auto_pop = NULL;
     f8_open = 1; f8_scroll = 0;
     radio_want_audio = 1;
     radio_want_filter = 0;              /* Always ensure wide USB filter for FT8! */
@@ -855,12 +962,18 @@ void ft8_ui_open(lv_obj_t *parent)
     mk_btn(parent, 160, 136, 56, 26, "40m",      on_f8_40m);
     mk_btn(parent, 220, 136, 56, 26, "20m",      on_f8_20m);
     mk_btn(parent, 280, 136, 86, 26, "TX CQ",    on_f8_tx);
-    mk_btn(parent, 370, 136, 102, 26, "AUTO QSO", on_f8_auto);
+    lv_obj_t *ab = ui_box(parent, 370, 136, 102, 26);
+    ui_tile_style(ab, UI_TILE_NORMAL);
+    lv_obj_add_flag(ab, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(ab, on_f8_auto, LV_EVENT_CLICKED, NULL);
+    f8_auto_btn_lbl = ui_text(ab, &ui_font_semi_12, UI_FG, f8_auto_short[f8_auto_qso % 5]);
+    lv_obj_center(f8_auto_btn_lbl);
 }
 
 void ft8_ui_close(void)
 {
-    f8_open = 0; f8_slot_lbl = f8_slot_bar = f8_tx_box = f8_tx_lbl = NULL;
+    f8_close_auto_pop();
+    f8_open = 0; f8_parent = f8_slot_lbl = f8_slot_bar = f8_tx_box = f8_tx_lbl = f8_auto_btn_lbl = NULL;
     ft8_engine_set_active(0, 0);
     for (int r = 0; r < FT8_ROWS; r++)
         f8_rbox[r] = f8_rlbl[r] = f8_f1[r] = f8_f2[r] = f8_f3[r] = f8_fv[r] = NULL;
@@ -877,14 +990,26 @@ void ft8_ui_update(void)
 
     if (gps.time_ok && slot != f8_rx_slot) {
         f8_rx_slot = slot;
+        f8_rx_slot_seq++;
         ft8_engine_trigger_decode();
+    }
+
+    /* For Chase modes (2=Strongest, 3=Weakest, 4=Auto), wait 600ms into slot for decode pass,
+     * then select the strongest or weakest CQ from the completed slot before transmitting! */
+    if (f8_auto_qso >= 2 && !f8_target[0] && in_slot >= 6 && in_slot <= 20) {
+        f8_pick_chase_target(f8_auto_qso == 3);
     }
 
     if ((f8_auto_qso || f8_arm_once) && gps.time_ok && slot != f8_last_slot &&
         ((slot & 1) == f8_tx_slot || f8_arm_once) && !radio_dig_tx_busy()) {
-        f8_last_slot = slot;
-        f8_arm_once = 0;
-        f8_build_and_tx();
+        int can_tx = 1;
+        if (!f8_arm_once && (f8_auto_qso == 2 || f8_auto_qso == 3) && !f8_target[0])
+            can_tx = 0;                 /* Pure Chase modes stay RX until a CQ is picked! */
+        if (can_tx && in_slot >= 5) {   /* Start cleanly right after slot decode completes */
+            f8_last_slot = slot;
+            f8_arm_once = 0;
+            f8_build_and_tx();
+        }
     }
 
     char h[72];
@@ -911,8 +1036,9 @@ void ft8_ui_update(void)
             lv_obj_set_style_border_color(f8_tx_box, ui_c(0xFFB840), 0);
             lv_obj_set_style_text_color(f8_tx_lbl, ui_c(0xFFE080), 0);
         } else if (f8_auto_qso) {
-            lv_snprintf(tb, sizeof tb, "AUTO QSO ON (Slot %s) | Last TX: %s",
-                        f8_tx_slot ? "B" : "A", f8_last_tx[0] ? f8_last_tx : "Hunting CQ...");
+            lv_snprintf(tb, sizeof tb, "%s (Slot %s) | Last TX: %s",
+                        f8_auto_names[f8_auto_qso % 5], f8_tx_slot ? "B" : "A",
+                        f8_last_tx[0] ? f8_last_tx : "Listening...");
             lv_obj_set_style_border_color(f8_tx_box, ui_c(0x40CEEC), 0);
             lv_obj_set_style_text_color(f8_tx_lbl, ui_c(0x40CEEC), 0);
         } else {
