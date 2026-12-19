@@ -893,6 +893,13 @@ int radio_set(uint32_t shown, int mode)
 
     if (!radio_mode_ok(mode, hz))
         return -1;
+    if (!radio_tx.on && radio_tx_offset_hz != 0 && shown != radio_rpt_hz &&
+        (shown > radio_rpt_hz + 50000u || radio_rpt_hz > shown + 50000u)) {
+        radio_tx_offset_hz = 0;
+        radio_tx_ctcss_dhz = 0;
+        radio_tx_tsql = 0;
+        radio_want_ctcss_apply = 1;
+    }
     front_end(band, hz);
     if (mode != radio.mode || band != radio.band || !radio.rx)
         mode_words(mode, band);
@@ -1795,6 +1802,7 @@ static void tx_bias_of(int band, uint8_t *f, uint8_t *d)
 }
 volatile int radio_want_tx = -1;        /* seconds to transmit, 0 stop; -1 nothing asked */
 volatile int32_t radio_tx_offset_hz;    /* signed TX offset in Hz (0 = simplex) */
+volatile uint32_t radio_rpt_hz;         /* RX freq for which offset was set */
 volatile int radio_tx_ctcss_dhz;        /* FM TX CTCSS in 0.1 Hz (0 = off) */
 volatile int radio_tx_tsql;             /* 0: TONE, 1: TSQL */
 volatile int radio_want_ctcss_apply;    /* 1: push 0x71 on next poll */

@@ -10,8 +10,8 @@
 #include "fat.h"
 #include "remote.h"
 
-#define MEM_MAX   128
-#define MEM_MAGIC 0x4D454D32u           /* "MEM2" */
+#define MEM_MAX   1024
+#define MEM_MAGIC 0x4D454D33u           /* "MEM3" (1024-ch 512B-aligned) */
 
 enum { TONE_OFF = 0, TONE_TX = 1, TONE_TSQL = 2 };
 
@@ -36,6 +36,7 @@ struct mem_bank {
     uint32_t magic;
     uint32_t count;
     struct mem_slot slots[MEM_MAX];
+    uint8_t _pad[504];                  /* 8 + 1024*60 + 504 = 61952B (exact 121x512B sectors) */
 };
 
 struct mem_def {
@@ -83,7 +84,6 @@ static const uint16_t dmr_tgs[] = { 9, 91, 235, 2350, 2351, 2352, 23520, 9990 };
 #define VIS_ROWS 4
 
 static struct mem_bank bank __attribute__((aligned(4)));
-static uint8_t mem_io_buf[8192] __attribute__((aligned(4))); /* 512B sector-padded for fat_load */
 static volatile int bank_init, bank_dirty;
 static lv_obj_t *row_box[VIS_ROWS], *row_name[VIS_ROWS], *row_info[VIS_ROWS], *page_lbl;
 static lv_obj_t *ed_panel, *ed_info;
@@ -118,12 +118,10 @@ void mem_file_load(void)
 {
     uint32_t cl, sz;
     if (ic705_dir && !fat_find_in(ic705_dir, "MEMS.BIN", 0, &cl, &sz) &&
-        sz == sizeof bank && !fat_load(cl, sz, mem_io_buf, sizeof mem_io_buf)) {
-        memcpy(&bank, mem_io_buf, sizeof bank);
-        if (bank.magic == MEM_MAGIC && bank.count > 0 && bank.count <= MEM_MAX) {
-            bank_init = 1;
-            return;
-        }
+        sz == sizeof bank && !fat_load(cl, sz, (uint8_t *)&bank, sizeof bank) &&
+        bank.magic == MEM_MAGIC && bank.count > 0 && bank.count <= MEM_MAX) {
+        bank_init = 1;
+        return;
     }
     seed_defaults();
 }
@@ -249,6 +247,7 @@ static void tune_channel(int idx)
 {
     if (idx < 0 || idx >= (int)bank.count) return;
     const struct mem_slot *m = &bank.slots[idx];
+    radio_rpt_hz = m->hz;
     radio_tx_offset_hz = m->offset_hz;
     radio_tx_ctcss_dhz = (m->tone_mode != TONE_OFF) ? m->ctcss_dhz : 0;
     radio_tx_tsql = (m->tone_mode == TONE_TSQL) ? 1 : 0;
@@ -389,6 +388,9 @@ static void mk_btn(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_ev
     lv_obj_center(l);
 }
 
+static void on_pg_up(lv_event_t *e) { (void)e; mem_ui_dial(-25); }
+static void on_pg_dn(lv_event_t *e) { (void)e; mem_ui_dial(+25); }
+
 void mem_ui_open(lv_obj_t *parent)
 {
     if (!bank_init) seed_defaults();
@@ -406,10 +408,11 @@ void mem_ui_open(lv_obj_t *parent)
         lv_obj_align(row_info[r], LV_ALIGN_RIGHT_MID, -10, 0);
     }
 
-    mk_btn(parent,  12, 212, 108, 30, "EDIT CH",   on_open_edit);
-    mk_btn(parent, 126, 212, 108, 30, "ADD NEW",   on_add_new);
-    mk_btn(parent, 240, 212, 112, 30, "GRAB VFO",  on_save_vfo);
-    mk_btn(parent, 358, 212, 110, 30, "DELETE",    on_del);
+    mk_btn(parent,  12, 212,  74, 30, "<< -25",  on_pg_up);
+    mk_btn(parent,  90, 212,  74, 30, "+25 >>",  on_pg_dn);
+    mk_btn(parent, 168, 212,  96, 30, "EDIT CH", on_open_edit);
+    mk_btn(parent, 268, 212,  96, 30, "ADD NEW", on_add_new);
+    mk_btn(parent, 368, 212, 100, 30, "DELETE",  on_del);
 
     /* Full Channel Edit Overlay (Offset, Mode, TONE/TSQL, CTCSS, D-STAR/DMR) */
     ed_panel = ui_box(parent, 14, 34, 452, 206);

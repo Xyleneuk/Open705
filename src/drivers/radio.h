@@ -89,6 +89,7 @@ void radio_sub_resend(void);            /* the frequency to FP_* again (a new FP
 extern volatile uint32_t radio_want_hz;
 extern volatile int radio_want_mode;    /* -1: the mode it is in */
 extern volatile int32_t radio_tx_offset_hz; /* signed TX offset in Hz (0 = simplex) */
+extern volatile uint32_t radio_rpt_hz;      /* RX freq for which offset was set (auto-clears on VFO move) */
 extern volatile int radio_tx_ctcss_dhz;     /* FM TX CTCSS in 0.1 Hz (e.g. 1035 = 103.5 Hz, 0 = off) */
 extern volatile int radio_tx_tsql;          /* 0: TX-only TONE, 1: TX+RX TSQL */
 extern volatile int radio_want_ctcss_apply; /* 1: push 0x71 word on next poll */

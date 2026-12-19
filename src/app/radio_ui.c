@@ -1378,7 +1378,15 @@ static void get(int bind, struct ui_value *v)
         case B_TAG_ATT:  v->text = hf && radio.preamp == RADIO_ATT ? "ATT" : ""; break;
         case B_TAG_AGC:  v->text = radio.rx && radio_func_ok(RADIO_FUNC_AGC, radio.mode)
                                    ? agc_tags[agc_now()] : ""; break;
-        default:         v->text = ""; break;   /* SPLIT: none yet */
+        default:
+            if (radio_tx_offset_hz != 0) {
+                int32_t k = radio_tx_offset_hz / 100000;
+                lv_snprintf(text, sizeof text, "DUP%+d.%dM", (int)(k / 10), (int)(k < 0 ? (-k % 10) : (k % 10)));
+                v->text = text;
+            } else {
+                v->text = "";
+            }
+            break;
         }
         break;
     }
@@ -1751,7 +1759,42 @@ static int key_auto_tune(void) { return no_transmit(); }        /* an external t
 static int key_xfc(void) { return no_transmit(); }              /* listening on the TX frequency */
 static int key_vox(void) { return no_transmit(); }              /* VOX on / off */
 static int key_speech(void) { return not_yet(KEY_SPEECH); }     /* the frequency and mode spoken */
-static int key_call(void) { return not_yet(KEY_CALL); }         /* the call channel */
+static int key_call(void)               /* CALL button: toggle Repeater DUP <-> Simplex */
+{
+    static int32_t saved_off;
+    static int saved_ctcss, saved_tsql;
+    if (radio_tx_offset_hz != 0) {
+        saved_off = radio_tx_offset_hz;
+        saved_ctcss = radio_tx_ctcss_dhz;
+        saved_tsql = radio_tx_tsql;
+        radio_tx_offset_hz = 0;
+        radio_tx_ctcss_dhz = 0;
+        radio_tx_tsql = 0;
+        radio_want_ctcss_apply = 1;
+        menu_ui_note("SIMPLEX (Offset OFF)");
+    } else {
+        int32_t off = saved_off;
+        if (!off) {
+            uint32_t hz = radio.hz;
+            if (hz >= 145600000u && hz <= 145800000u)      off = -600000;
+            else if (hz >= 430800000u && hz <= 431000000u) off = +7600000;
+            else if (hz >= 433000000u && hz <= 433400000u) off = +1600000;
+            else if (hz >= 439000000u && hz <= 440000000u) off = -9000000;
+            else off = -600000;
+        }
+        radio_rpt_hz = radio.hz;
+        radio_tx_offset_hz = off;
+        radio_tx_ctcss_dhz = saved_ctcss;
+        radio_tx_tsql = saved_tsql;
+        radio_want_ctcss_apply = 1;
+        int32_t k = off / 100000;
+        char note[36];
+        lv_snprintf(note, sizeof note, "REPEATER DUP %+d.%dM", (int)(k / 10), (int)(k < 0 ? (-k % 10) : (k % 10)));
+        menu_ui_note(note);
+    }
+    radio_ui_update();
+    return 1;
+}
 static int key_mpad(void) { return not_yet(KEY_MPAD); }         /* a memo pad entry */
 static int key_scan(void) { return not_yet(KEY_SCAN); }         /* the SCAN screen */
 
