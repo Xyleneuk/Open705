@@ -47,6 +47,7 @@
 #include "radio.h"
 #include "bt.h"
 #include "charger.h"
+#include "../modes/vdl2.h"
 
 #define CONNS      8                    /* connections at once; the NWP has 16 sockets */
 #define REQ_MAX    1024                 /* a request, header and body */
@@ -636,6 +637,15 @@ static void serve(struct conn *c, char *body, int body_len)
         reply_start(c, "200 OK", "image/bmp", (int)n);
         c->body = B_PAGE;
         c->src = bmp;
+        c->src_left = n;
+        return;
+    }
+    if (!strcmp(path, "/vdl2_iq")) {
+        uint32_t n = 0;
+        const uint8_t *iq = vdl2_get_iq_snap(&n);
+        reply_start(c, "200 OK", "application/octet-stream", (int)n);
+        c->body = B_PAGE;
+        c->src = iq;
         c->src_left = n;
         return;
     }

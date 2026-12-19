@@ -23,6 +23,7 @@
 #define GAIN_MAX 1.0e9f
 
 static int on;
+static int wide;                /* bit 1 of 72 word: 1 = 24 kHz wideband IQ (VDL2!) */
 static int n;
 static float si, sq;
 static float gain = 1.0e4f;
@@ -43,6 +44,7 @@ static int word(int tag, float v)
 void fcal_command(int w)
 {
   on = w & 1;
+  wide = (w >> 1) & 1;
   n = 0;
   si = sq = 0.0f;
   q_word = 0;
@@ -52,6 +54,7 @@ int fcal_frame(const struct rx_frame *f)
 {
   float x, y, m;
   int w = 0;
+  int sum_n = wide ? 2 : SUM_N;
 
   if (!on)
     return 0;
@@ -62,17 +65,24 @@ int fcal_frame(const struct rx_frame *f)
   rx_iq(f, &x, &y);
   si += x;
   sq += y;
-  if (++n < SUM_N)
+  if (++n < sum_n)
     return w;
   n = 0;
   x = si * gain;
   y = sq * gain;
   si = sq = 0.0f;
   m = absf(x) + absf(y);        /* about the magnitude (1 to 1.4 times) */
-  if (m > 24000.0f && gain > GAIN_MIN)
-    gain *= 0.9f;
-  else if (m < 8000.0f && gain < GAIN_MAX)
-    gain *= 1.03f;
+  if (wide) {
+    if (m > 24000.0f && gain > GAIN_MIN)
+      gain *= 0.85f;
+    else if (m < 6000.0f && gain < GAIN_MAX)
+      gain *= 1.005f;
+  } else {
+    if (m > 24000.0f && gain > GAIN_MIN)
+      gain *= 0.9f;
+    else if (m < 8000.0f && gain < GAIN_MAX)
+      gain *= 1.03f;
+  }
   q_word = word(FCAL_TAG_Q, y);
   return w ? w : word(FCAL_TAG_I, x);
 }

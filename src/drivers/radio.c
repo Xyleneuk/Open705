@@ -2416,9 +2416,9 @@ void radio_poll(void)
         cmd(0x71000000u | ((fm && radio_tx_tsql && c > 0) ? 0x10000u : 0u) |
             (uint32_t)(fm && c > 0 ? (c & 0xFFFF) : 0));
     }
-    if ((v = radio_want_fcal) >= 0) {   /* ours: the calibration's IQ (src/dsp/fcal.c) */
+    if ((v = radio_want_fcal) >= 0) {   /* ours: calibration (1) or VDL2 24kHz IQ (3) */
         radio_want_fcal = -1;
-        cmd(0x72000000u | (uint32_t)(v & 1));
+        cmd(0x72000000u | (uint32_t)(v & 3));
     }
     if ((v = radio_want_audio) >= 0) {  /* ours: the web page's audio, 48 kHz / 3 */
         radio_want_audio = -1;

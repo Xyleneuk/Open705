@@ -7,6 +7,7 @@
 #include "task.h"
 #include "app_math.h"
 #include "dig_modes.h"
+#include "../modes/vdl2.h"
 #include "theme.h"
 #include "radio.h"
 #include "gps.h"
@@ -697,8 +698,67 @@ static void radar_redraw(void)
     if (ac_canvas) lv_obj_invalidate(ac_canvas);
 }
 
-static void on_ac_tune1(lv_event_t *e) { (void)e; radio_want_filter = 0; radio_request(131525000u, RADIO_AM); }
-static void on_ac_tune2(lv_event_t *e) { (void)e; radio_want_filter = 0; radio_request(131725000u, RADIO_AM); }
+static void on_ac_tune1(lv_event_t *e) { (void)e; vdl2_stop(); radio_want_audio = 1; radio_want_filter = 0; radio_request(131525000u, RADIO_AM); }
+static void on_ac_tune2(lv_event_t *e) { (void)e; vdl2_stop(); radio_want_audio = 1; radio_want_filter = 0; radio_request(131725000u, RADIO_AM); }
+static void on_ac_vdl2(lv_event_t *e)
+{
+    (void)e;
+    if (vdl2_is_on()) {
+        vdl2_stop();
+        radio_want_audio = 1;
+        radio_want_filter = 0;
+        radio_request(131725000u, RADIO_AM);
+        menu_ui_note("ACARS 131.725 AM");
+    } else {
+        radio_want_audio = 0;           /* free SHARC slot 0 for 24 kHz IQ */
+        radio_want_filter = 0;
+        radio_request(136975000u, RADIO_AM);
+        vdl2_start();
+        menu_ui_note("VDL2 136.975 D8PSK (24kHz IQ)");
+    }
+}
+
+void vdl2_on_acars(const char *txt, int len, uint32_t src_icao, uint32_t dst_icao)
+{
+    (void)src_icao; (void)dst_icao;
+    acars_handle_frame(txt, len);
+}
+
+void vdl2_on_avlc(uint32_t src_icao, uint32_t dst_icao, const char *summary)
+{
+    (void)dst_icao;
+    char reg[12];
+    lv_snprintf(reg, sizeof reg, "V2-%06lX", (unsigned long)src_icao);
+    int idx = -1;
+    for (int i = 0; i < ac_count; i++)
+        if (!strcmp(ac_list[i].reg, reg)) { idx = i; break; }
+    if (idx < 0) {
+        if (ac_count < ACARS_MAX_AC) idx = ac_count++;
+        else { memmove(&ac_list[0], &ac_list[1], (ACARS_MAX_AC - 1) * sizeof ac_list[0]); idx = ACARS_MAX_AC - 1; }
+        memset(&ac_list[idx], 0, sizeof ac_list[idx]);
+        m_strcopy(ac_list[idx].reg, reg, sizeof ac_list[idx].reg);
+    }
+    struct acars_ac *a = &ac_list[idx];
+    if ((src_icao & 0xFC0000u) == 0x400000u)      { m_strcopy(a->cc, "UK", 4); a->fc1 = 0x012169; a->fc2 = 0xFFFFFF; a->fc3 = 0xC8102E; m_strcopy(a->airline, "UK Aircraft", sizeof a->airline); }
+    else if ((src_icao & 0xF00000u) == 0xA00000u) { m_strcopy(a->cc, "US", 4); a->fc1 = 0x3C3B6E; a->fc2 = 0xFFFFFF; a->fc3 = 0xB22234; m_strcopy(a->airline, "US Aircraft", sizeof a->airline); }
+    else if ((src_icao & 0xFC0000u) == 0x3C0000u) { m_strcopy(a->cc, "DE", 4); a->fc1 = 0x111111; a->fc2 = 0xDD0000; a->fc3 = 0xFFCE00; m_strcopy(a->airline, "German AC",   sizeof a->airline); }
+    else if ((src_icao & 0xFE0000u) == 0x380000u) { m_strcopy(a->cc, "FR", 4); a->fc1 = 0x0055A4; a->fc2 = 0xFFFFFF; a->fc3 = 0xEF4135; m_strcopy(a->airline, "French AC",   sizeof a->airline); }
+    else if ((src_icao & 0xFF8000u) == 0x480000u) { m_strcopy(a->cc, "NL", 4); a->fc1 = 0xAE1C28; a->fc2 = 0xFFFFFF; a->fc3 = 0x21468B; m_strcopy(a->airline, "Dutch AC",    sizeof a->airline); }
+    else if ((src_icao & 0xFFE000u) == 0x4CA000u) { m_strcopy(a->cc, "IE", 4); a->fc1 = 0x169B62; a->fc2 = 0xFFFFFF; a->fc3 = 0xFF883E; m_strcopy(a->airline, "Irish AC",    sizeof a->airline); }
+    else if (!a->airline[0])                      { m_strcopy(a->cc, "V2", 4); a->fc1 = 0x003399; a->fc2 = 0xFFCC00; a->fc3 = 0x003399; m_strcopy(a->airline, "VDL2 Mode 2", sizeof a->airline); }
+
+    char line[52];
+    lv_snprintf(line, sizeof line, "VDL2: %s", summary);
+    if (a->hist_n < ACARS_HIST_N)
+        m_strcopy(a->hist[a->hist_n++], line, 52);
+    else {
+        for (int i = 0; i < ACARS_HIST_N - 1; i++)
+            m_strcopy(a->hist[i], a->hist[i + 1], 52);
+        m_strcopy(a->hist[ACARS_HIST_N - 1], line, 52);
+    }
+    a->seen++;
+    ac_msg_cnt++;
+}
 static void on_ac_rng(lv_event_t *e)
 {
     (void)e;
@@ -776,9 +836,10 @@ void acars_ui_open(lv_obj_t *parent)
         lv_obj_set_width(ac_row_lbl[r], 308);
     }
 
-    mk_small_btn(parent,   8, 138, 108, 25, "131.525 AM", on_ac_tune1);
-    mk_small_btn(parent, 122, 138, 108, 25, "131.725 AM", on_ac_tune2);
-    mk_small_btn(parent, 236, 138, 136, 25, "RNG 50/150/300", on_ac_rng);
+    mk_small_btn(parent,   8, 138, 102, 25, "131.525 AM", on_ac_tune1);
+    mk_small_btn(parent, 114, 138, 102, 25, "131.725 AM", on_ac_tune2);
+    mk_small_btn(parent, 220, 138, 126, 25, "RNG 50/150/300", on_ac_rng);
+    mk_small_btn(parent, 350, 138, 122, 25, "VDL2 136.975", on_ac_vdl2);
 
     /* Aircraft message history overlay */
     ac_hist_panel = ui_box(parent, 12, 20, 456, 140);
@@ -795,6 +856,7 @@ void acars_ui_open(lv_obj_t *parent)
 void acars_ui_close(void)
 {
     ac_open = 0;
+    vdl2_stop();
     ac_canvas = ac_hdr = ac_rng_lbl = ac_hist_panel = ac_hist_title = ac_hist_body = NULL;
     for (int r = 0; r < ACARS_VIS_ROWS; r++)
         ac_row_box[r] = ac_row_lbl[r] = ac_flag_s1[r] = ac_flag_s2[r] = ac_flag_s3[r] = ac_flag_v[r] = NULL;
@@ -807,9 +869,17 @@ void acars_ui_update(void)
     get_my_pos(&lat, &lon, &is_gps);
     int sig = (int)(ac_sig_lvl * 300.0f); if (sig > 99) sig = 99;
     char h[72];
-    lv_snprintf(h, sizeof h, "SIG:%02d%% SYN:%lu | GPS:%s | AC:%d | MSG:%lu",
-                sig, (unsigned long)ac_syn_cnt,
-                is_gps ? "FIX" : "WAIT", ac_count, (unsigned long)ac_msg_cnt);
+    if (vdl2_is_on()) {
+        vdl2_poll();
+        struct vdl2_stats vs; vdl2_get_stats(&vs);
+        lv_snprintf(h, sizeof h, "VDL2 136.975 | BST:%lu SYN:%lu AVLC:%lu | AC:%d",
+                    (unsigned long)vs.bursts, (unsigned long)vs.syncs,
+                    (unsigned long)vs.avlc_ok, ac_count);
+    } else {
+        lv_snprintf(h, sizeof h, "SIG:%02d%% SYN:%lu | GPS:%s | AC:%d | MSG:%lu",
+                    sig, (unsigned long)ac_syn_cnt,
+                    is_gps ? "FIX" : "WAIT", ac_count, (unsigned long)ac_msg_cnt);
+    }
     lv_label_set_text(ac_hdr, h);
     if (ac_rng_lbl) {
         char r[16]; lv_snprintf(r, sizeof r, "%dkm", ac_range_km);
@@ -1785,7 +1855,14 @@ int dig_web_get_json(char *out, int max)
     p += lv_snprintf(out + p, max - p, "],");
     p = ft8_web_append_json(out, p, max - 128);
     if (p + 2 < max) out[p++] = ',';
-    p = pocsag_web_append_json(out, p, max - 4);
+    p = pocsag_web_append_json(out, p, max - 128);
+    {
+        struct vdl2_stats vs; vdl2_get_stats(&vs);
+        p += lv_snprintf(out + p, (size_t)(max - p),
+                         ",\"vdl2\":{\"on\":%d,\"iq\":%lu,\"bursts\":%lu,\"syncs\":%lu,\"avlc\":%lu,\"acars\":%lu}",
+                         vdl2_is_on() ? 1 : 0, (unsigned long)vs.iq_pairs, (unsigned long)vs.bursts,
+                         (unsigned long)vs.syncs, (unsigned long)vs.avlc_ok, (unsigned long)vs.acars_ok);
+    }
     if (p + 2 < max) { out[p++] = '}'; out[p] = 0; }
     return p;
 }
