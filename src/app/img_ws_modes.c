@@ -435,7 +435,8 @@ void pic_ui_update(void)
 /* ============================================================================
  * 3. FT8 / FT4 / JS8CALL PRO UI: Slot A/B, Country Flags, Tap-to-QSO, ADIF Log
  * ============================================================================ */
-#define FT8_ROWS 4
+#define FT8_ROWS 5
+#define FT8_HIST 20
 
 struct ft8_rx_row {
     char utc[8];
@@ -446,6 +447,8 @@ struct ft8_rx_row {
     char cc[4];
     uint32_t fc1, fc2, fc3;
     int is_cq;
+    int is_to_me;
+    int rx_slot_par;                    /* 0=even, 1=odd slot when heard */
 };
 
 struct ham_pfx { const char *p; const char *cc; uint32_t c1, c2, c3; };
@@ -521,7 +524,7 @@ const char *qso_log_get_adif(uint32_t *out_len)
     return adif_len ? adif_buf : "Open705 ADIF QSO Log <EOH>\r\n";
 }
 
-static lv_obj_t *f8_slot_lbl, *f8_slot_bar;
+static lv_obj_t *f8_slot_lbl, *f8_slot_bar, *f8_tx_box, *f8_tx_lbl;
 static lv_obj_t *f8_rbox[FT8_ROWS], *f8_rlbl[FT8_ROWS];
 static lv_obj_t *f8_f1[FT8_ROWS], *f8_f2[FT8_ROWS], *f8_f3[FT8_ROWS], *f8_fv[FT8_ROWS];
 static volatile int f8_open;
@@ -529,8 +532,10 @@ static int f8_submode;                  /* 0:FT8, 1:FT4, 2:JS8Call */
 static int f8_tx_slot;                  /* 0: Slot A (Even 00/30), 1: Slot B (Odd 15/45) */
 static int f8_auto_qso, f8_arm_once, f8_last_slot = -1, f8_rx_slot = -1;
 static char f8_last_grid[8];
-static struct ft8_rx_row f8_rows[FT8_ROWS];
+static char f8_last_tx[40];
+static struct ft8_rx_row f8_rows[FT8_HIST];
 static volatile int f8_row_n;
+static int f8_scroll;
 static char f8_target[12];
 static int f8_stage;                    /* 0:CQ, 1:Grid, 2:Rpt, 3:R-Rpt, 4:RR73, 5:73 */
 static int f8_his_snr = -10, f8_retries;
@@ -559,13 +564,18 @@ static uint16_t crc14(const uint8_t *bits, int nbits)
 
 static void f8_push_row(const char *call, const char *msg, int snr, int hz, int is_cq)
 {
-    if (f8_row_n >= FT8_ROWS) {
-        memmove(&f8_rows[0], &f8_rows[1], sizeof(f8_rows[0]) * (FT8_ROWS - 1));
-        f8_row_n = FT8_ROWS - 1;
+    if (f8_row_n >= FT8_HIST) {
+        memmove(&f8_rows[0], &f8_rows[1], sizeof(f8_rows[0]) * (FT8_HIST - 1));
+        f8_row_n = FT8_HIST - 1;
     }
     struct ft8_rx_row *r = &f8_rows[f8_row_n++];
     lv_snprintf(r->utc, sizeof r->utc, "%02d%02d%02d", gps.hh, gps.mm, gps.ss);
     r->snr = snr; r->hz = hz; r->is_cq = is_cq;
+    r->rx_slot_par = (gps.ss / 15) & 1;
+    struct settings s; settings_get(&s);
+    const char *my = s.my_call[0] ? s.my_call : "N0CALL";
+    size_t ml = strlen(my);
+    r->is_to_me = (ml >= 3 && !memcmp(msg, my, ml) && (msg[ml] == ' ' || msg[ml] == 0)) ? 1 : 0;
     m_strcopy(r->call, call, sizeof r->call);
     m_strcopy(r->msg, msg, sizeof r->msg);
     const struct ham_pfx *p = lookup_ham(call);
@@ -718,7 +728,7 @@ static void f8_build_and_tx(void)
         radio_dig_tx_start(f8_tx_tones, 79, 160000u, 0x3800);
     }
     f8_tx_cnt++;
-    f8_push_row(call, msg, 0, 1500, 0);
+    m_strcopy(f8_last_tx, msg, sizeof f8_last_tx); /* Show in dedicated TX bar, never clutter RX rows! */
     if (finish_qso && f8_target[0]) {
         f8_log_completed(f8_target, f8_his_snr);
         menu_ui_note("QSO Complete & Logged!");
@@ -767,42 +777,56 @@ static void on_f8_auto(lv_event_t *e)
     f8_auto_qso = !f8_auto_qso;
     menu_ui_note(f8_auto_qso ? "Auto-QSO + ADIF ON" : "Auto-QSO OFF");
 }
+static void on_f8_up(lv_event_t *e) { (void)e; if (f8_scroll > 0) f8_scroll--; }
+static void on_f8_dn(lv_event_t *e)
+{
+    (void)e;
+    if (f8_scroll + FT8_ROWS < f8_row_n) f8_scroll++;
+}
 static void on_f8_row(lv_event_t *e)
 {
     int r = (int)(intptr_t)lv_event_get_user_data(e);
-    if (r < f8_row_n) {
-        m_strcopy(f8_target, f8_rows[r].call, sizeof f8_target);
-        char n[32]; lv_snprintf(n, sizeof n, "QSO Target: %s", f8_target);
+    int idx = f8_row_n - 1 - (f8_scroll + r);
+    if (idx >= 0 && idx < f8_row_n) {
+        m_strcopy(f8_target, f8_rows[idx].call, sizeof f8_target);
+        f8_his_snr = f8_rows[idx].snr;
+        f8_stage = 1;
+        f8_retries = 0;
+        f8_tx_slot = f8_rows[idx].rx_slot_par ^ 1; /* Transmit on opposite slot! */
+        f8_auto_qso = 1;
+        char n[40]; lv_snprintf(n, sizeof n, "Calling %s (Slot %s)", f8_target, f8_tx_slot ? "B" : "A");
         menu_ui_note(n);
     }
 }
 
 void ft8_ui_open(lv_obj_t *parent)
 {
-    f8_open = 1; radio_want_audio = 1;
+    f8_open = 1; f8_scroll = 0;
+    radio_want_audio = 1;
+    radio_want_filter = 0;              /* Always ensure wide USB filter for FT8! */
     ft8_engine_set_active(1, f8_submode == 1);
 
     /* Top Slot A/B + UTC + ADIF count bar */
     f8_slot_lbl = ui_text(parent, &ui_font_semi_12, UI_AMBER, "FT8 | SLOT A | UTC 00:00:00 | LOG:0");
-    lv_obj_set_pos(f8_slot_lbl, 8, 20);
+    lv_obj_set_pos(f8_slot_lbl, 8, 19);
 
-    lv_obj_t *sbg = ui_box(parent, 340, 22, 130, 10);
+    lv_obj_t *sbg = ui_box(parent, 340, 21, 130, 10);
     ui_panel_style(sbg, 3, UI_BG1, UI_BG1, UI_EDGE);
     f8_slot_bar = ui_box(sbg, 1, 1, 4, 8);
     lv_obj_set_style_bg_color(f8_slot_bar, ui_c(0x40CEEC), 0);
     lv_obj_set_style_bg_opa(f8_slot_bar, LV_OPA_COVER, 0);
 
-    /* 4 Pro RX/QSO decode rows with country flags */
+    /* 5 Compact RX-ONLY decode rows with country flags + scroll buttons */
     for (int r = 0; r < FT8_ROWS; r++) {
-        f8_rbox[r] = ui_box(parent, 8, 36 + r * 24, 464, 22);
-        ui_panel_style(f8_rbox[r], 3, UI_BG1, UI_KEY, UI_EDGE);
+        f8_rbox[r] = ui_box(parent, 8, 34 + r * 16, 442, 15);
+        ui_panel_style(f8_rbox[r], 2, UI_BG1, UI_KEY, UI_EDGE);
         lv_obj_add_flag(f8_rbox[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(f8_rbox[r], on_f8_row, LV_EVENT_CLICKED, (void *)(intptr_t)r);
 
-        f8_f1[r] = ui_box(f8_rbox[r], 4,  3, 15, 5);
-        f8_f2[r] = ui_box(f8_rbox[r], 4,  8, 15, 5);
-        f8_f3[r] = ui_box(f8_rbox[r], 4, 13, 15, 5);
-        f8_fv[r] = ui_box(f8_rbox[r], 10, 3,  3, 15);
+        f8_f1[r] = ui_box(f8_rbox[r], 3,  1, 14, 4);
+        f8_f2[r] = ui_box(f8_rbox[r], 3,  5, 14, 4);
+        f8_f3[r] = ui_box(f8_rbox[r], 3,  9, 14, 4);
+        f8_fv[r] = ui_box(f8_rbox[r], 8,  1,  4, 12);
         lv_obj_set_style_bg_opa(f8_f1[r], LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_opa(f8_f2[r], LV_OPA_TRANSP, 0);
         lv_obj_set_style_bg_opa(f8_f3[r], LV_OPA_TRANSP, 0);
@@ -812,9 +836,19 @@ void ft8_ui_open(lv_obj_t *parent)
         lv_obj_remove_flag(f8_f3[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_remove_flag(f8_fv[r], LV_OBJ_FLAG_CLICKABLE);
 
-        f8_rlbl[r] = ui_text(f8_rbox[r], &ui_font_semi_12, UI_FG, r == 0 ? "Listening on UTC slot..." : "");
-        lv_obj_set_pos(f8_rlbl[r], 24, 3);
+        f8_rlbl[r] = ui_text(f8_rbox[r], &ui_font_semi_12, UI_FG, r == 0 ? "Listening on UTC slot (RX only)..." : "");
+        lv_obj_set_pos(f8_rlbl[r], 21, 0);
+        lv_obj_set_width(f8_rlbl[r], 418);
+        lv_label_set_long_mode(f8_rlbl[r], LV_LABEL_LONG_CLIP);
     }
+    mk_btn(parent, 453, 34, 21, 39, "^", on_f8_up);
+    mk_btn(parent, 453, 75, 21, 39, "v", on_f8_dn);
+
+    /* Dedicated TX / QSO Status Strip (never clutters RX rows!) */
+    f8_tx_box = ui_box(parent, 8, 116, 466, 17);
+    ui_panel_style(f8_tx_box, 3, UI_BG0, UI_BG1, UI_EDGE);
+    f8_tx_lbl = ui_text(f8_tx_box, &ui_font_semi_12, UI_CYAN, "RX Ready | Tap any green CQ row to call & auto-QSO");
+    lv_obj_set_pos(f8_tx_lbl, 6, 1);
 
     mk_btn(parent,   8, 136, 70, 26, "MODE",     on_f8_mode);
     mk_btn(parent,  82, 136, 74, 26, "SLOT A/B", on_f8_slot);
@@ -826,7 +860,7 @@ void ft8_ui_open(lv_obj_t *parent)
 
 void ft8_ui_close(void)
 {
-    f8_open = 0; f8_slot_lbl = f8_slot_bar = NULL;
+    f8_open = 0; f8_slot_lbl = f8_slot_bar = f8_tx_box = f8_tx_lbl = NULL;
     ft8_engine_set_active(0, 0);
     for (int r = 0; r < FT8_ROWS; r++)
         f8_rbox[r] = f8_rlbl[r] = f8_f1[r] = f8_f2[r] = f8_f3[r] = f8_fv[r] = NULL;
@@ -865,9 +899,36 @@ void ft8_ui_update(void)
         lv_obj_set_style_bg_color(f8_slot_bar, ui_c(radio_dig_tx_busy() ? 0xFF5A5A : 0x40CEEC), 0);
     }
 
+    if (f8_tx_lbl && f8_tx_box) {
+        char tb[72];
+        if (radio_dig_tx_busy()) {
+            lv_snprintf(tb, sizeof tb, "TX ON AIR (1500Hz): %s", f8_last_tx[0] ? f8_last_tx : "...");
+            lv_obj_set_style_border_color(f8_tx_box, ui_c(0xFF5A5A), 0);
+            lv_obj_set_style_text_color(f8_tx_lbl, ui_c(0xFF8080), 0);
+        } else if (f8_target[0]) {
+            lv_snprintf(tb, sizeof tb, "QSO -> %s (Stage %d/4) | Last TX: %s",
+                        f8_target, f8_stage ? f8_stage : 1, f8_last_tx[0] ? f8_last_tx : "Next slot");
+            lv_obj_set_style_border_color(f8_tx_box, ui_c(0xFFB840), 0);
+            lv_obj_set_style_text_color(f8_tx_lbl, ui_c(0xFFE080), 0);
+        } else if (f8_auto_qso) {
+            lv_snprintf(tb, sizeof tb, "AUTO QSO ON (Slot %s) | Last TX: %s",
+                        f8_tx_slot ? "B" : "A", f8_last_tx[0] ? f8_last_tx : "Hunting CQ...");
+            lv_obj_set_style_border_color(f8_tx_box, ui_c(0x40CEEC), 0);
+            lv_obj_set_style_text_color(f8_tx_lbl, ui_c(0x40CEEC), 0);
+        } else {
+            lv_snprintf(tb, sizeof tb, "RX ONLY | Tap any green CQ row to call & auto-QSO");
+            lv_obj_set_style_border_color(f8_tx_box, ui_c(UI_EDGE), 0);
+            lv_obj_set_style_text_color(f8_tx_lbl, ui_c(UI_DIM), 0);
+        }
+        lv_label_set_text(f8_tx_lbl, tb);
+    }
+
+    if (f8_scroll > 0 && f8_scroll + FT8_ROWS > f8_row_n)
+        f8_scroll = f8_row_n > FT8_ROWS ? f8_row_n - FT8_ROWS : 0;
     for (int r = 0; r < FT8_ROWS; r++) {
-        if (r < f8_row_n) {
-            const struct ft8_rx_row *x = &f8_rows[r];
+        int idx = f8_row_n - 1 - (f8_scroll + r);
+        if (idx >= 0 && idx < f8_row_n) {
+            const struct ft8_rx_row *x = &f8_rows[idx];
             lv_obj_set_style_bg_opa(f8_f1[r], LV_OPA_COVER, 0);
             lv_obj_set_style_bg_opa(f8_f2[r], LV_OPA_COVER, 0);
             lv_obj_set_style_bg_opa(f8_f3[r], LV_OPA_COVER, 0);
@@ -887,12 +948,15 @@ void ft8_ui_update(void)
             lv_snprintf(line, sizeof line, "%s %+03d %4dHz [%s] %s",
                         x->utc, x->snr, x->hz, x->cc, x->msg);
             lv_label_set_text(f8_rlbl[r], line);
-            lv_obj_set_style_text_color(f8_rlbl[r], ui_c(x->is_cq ? 0x60DC8C : 0xECF0F5), 0);
+            lv_obj_set_style_border_color(f8_rbox[r], ui_c(x->is_to_me ? 0xFF7090 : UI_EDGE), 0);
+            lv_obj_set_style_text_color(f8_rlbl[r], ui_c(x->is_to_me ? 0xFF80A0 : x->is_cq ? 0x60DC8C : 0xECF0F5), 0);
         } else {
             lv_obj_set_style_bg_opa(f8_f1[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(f8_f2[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(f8_f3[r], LV_OPA_TRANSP, 0);
             lv_obj_set_style_bg_opa(f8_fv[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_border_color(f8_rbox[r], ui_c(UI_EDGE), 0);
+            if (f8_row_n > 0) lv_label_set_text(f8_rlbl[r], "");
         }
     }
 }
