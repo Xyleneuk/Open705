@@ -726,38 +726,9 @@ void vdl2_on_acars(const char *txt, int len, uint32_t src_icao, uint32_t dst_ica
 
 void vdl2_on_avlc(uint32_t src_icao, uint32_t dst_icao, const char *summary)
 {
-    (void)dst_icao;
-    char reg[12];
-    lv_snprintf(reg, sizeof reg, "V2-%06lX", (unsigned long)src_icao);
-    int idx = -1;
-    for (int i = 0; i < ac_count; i++)
-        if (!strcmp(ac_list[i].reg, reg)) { idx = i; break; }
-    if (idx < 0) {
-        if (ac_count < ACARS_MAX_AC) idx = ac_count++;
-        else { memmove(&ac_list[0], &ac_list[1], (ACARS_MAX_AC - 1) * sizeof ac_list[0]); idx = ACARS_MAX_AC - 1; }
-        memset(&ac_list[idx], 0, sizeof ac_list[idx]);
-        m_strcopy(ac_list[idx].reg, reg, sizeof ac_list[idx].reg);
-    }
-    struct acars_ac *a = &ac_list[idx];
-    if ((src_icao & 0xFC0000u) == 0x400000u)      { m_strcopy(a->cc, "UK", 4); a->fc1 = 0x012169; a->fc2 = 0xFFFFFF; a->fc3 = 0xC8102E; m_strcopy(a->airline, "UK Aircraft", sizeof a->airline); }
-    else if ((src_icao & 0xF00000u) == 0xA00000u) { m_strcopy(a->cc, "US", 4); a->fc1 = 0x3C3B6E; a->fc2 = 0xFFFFFF; a->fc3 = 0xB22234; m_strcopy(a->airline, "US Aircraft", sizeof a->airline); }
-    else if ((src_icao & 0xFC0000u) == 0x3C0000u) { m_strcopy(a->cc, "DE", 4); a->fc1 = 0x111111; a->fc2 = 0xDD0000; a->fc3 = 0xFFCE00; m_strcopy(a->airline, "German AC",   sizeof a->airline); }
-    else if ((src_icao & 0xFE0000u) == 0x380000u) { m_strcopy(a->cc, "FR", 4); a->fc1 = 0x0055A4; a->fc2 = 0xFFFFFF; a->fc3 = 0xEF4135; m_strcopy(a->airline, "French AC",   sizeof a->airline); }
-    else if ((src_icao & 0xFF8000u) == 0x480000u) { m_strcopy(a->cc, "NL", 4); a->fc1 = 0xAE1C28; a->fc2 = 0xFFFFFF; a->fc3 = 0x21468B; m_strcopy(a->airline, "Dutch AC",    sizeof a->airline); }
-    else if ((src_icao & 0xFFE000u) == 0x4CA000u) { m_strcopy(a->cc, "IE", 4); a->fc1 = 0x169B62; a->fc2 = 0xFFFFFF; a->fc3 = 0xFF883E; m_strcopy(a->airline, "Irish AC",    sizeof a->airline); }
-    else if (!a->airline[0])                      { m_strcopy(a->cc, "V2", 4); a->fc1 = 0x003399; a->fc2 = 0xFFCC00; a->fc3 = 0x003399; m_strcopy(a->airline, "VDL2 Mode 2", sizeof a->airline); }
-
-    char line[52];
-    lv_snprintf(line, sizeof line, "VDL2: %s", summary);
-    if (a->hist_n < ACARS_HIST_N)
-        m_strcopy(a->hist[a->hist_n++], line, 52);
-    else {
-        for (int i = 0; i < ACARS_HIST_N - 1; i++)
-            m_strcopy(a->hist[i], a->hist[i + 1], 52);
-        m_strcopy(a->hist[ACARS_HIST_N - 1], line, 52);
-    }
-    a->seen++;
-    ac_msg_cnt++;
+    /* Keep the aircraft list 100% clean for real ACARS-over-VDL2 aircraft (tail, flight,
+     * airline, flag, radar & stacked message history) instead of empty XID/RR housekeeping! */
+    (void)src_icao; (void)dst_icao; (void)summary;
 }
 static void on_ac_rng(lv_event_t *e)
 {
@@ -872,9 +843,9 @@ void acars_ui_update(void)
     if (vdl2_is_on()) {
         vdl2_poll();
         struct vdl2_stats vs; vdl2_get_stats(&vs);
-        lv_snprintf(h, sizeof h, "VDL2 136.975 | BST:%lu SYN:%lu AVLC:%lu | AC:%d",
-                    (unsigned long)vs.bursts, (unsigned long)vs.syncs,
-                    (unsigned long)vs.avlc_ok, ac_count);
+        lv_snprintf(h, sizeof h, "VDL2 136.975 | SYN:%lu AVLC:%lu MSG:%lu | AC:%d",
+                    (unsigned long)vs.syncs, (unsigned long)vs.avlc_ok,
+                    (unsigned long)vs.acars_ok, ac_count);
     } else {
         lv_snprintf(h, sizeof h, "SIG:%02d%% SYN:%lu | GPS:%s | AC:%d | MSG:%lu",
                     sig, (unsigned long)ac_syn_cnt,
