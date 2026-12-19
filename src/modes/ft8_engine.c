@@ -1,11 +1,13 @@
 /* Real FT8 / FT4 multi-signal LDPC-174 RX & TX engine powered by kgoba/ft8_lib.
  * Uses a static 224 KB arena (never touches FreeRTOS heap) and runs FFT + LDPC
  * decoding on a low-priority FreeRTOS task so GUI and radio_poll never stutter. */
+#define LOG_TAG "ft8"
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
 #include "FreeRTOS.h"
 #include "task.h"
+#include "log.h"
 #include "vmath.h"
 #include "ft8_engine.h"
 #include "ft8/constants.h"
@@ -150,15 +152,18 @@ static void extract_call_and_cq(const char *msg, char *call_out, int *is_cq)
 
 static void run_decode_pass(void)
 {
-    if (!mon_ready || mon.wf.num_blocks < 40)
+    if (!mon_ready || mon.wf.num_blocks < 40) {
+        LOGI("skip blocks=%d ready=%d mag=%d arena=%u", mon.wf.num_blocks, mon_ready, mon.wf.mag != NULL, (unsigned)ft8_arena_top);
         return;
+    }
     int n_cand = ftx_find_candidates(&mon.wf, 20, cand_heap, 10);
-    int n_seen = 0;
+    int n_seen = 0, n_ldpc = 0;
     for (int i = 0; i < n_cand; i++) {
         ftx_message_t msg;
         ftx_decode_status_t st;
         if (!ftx_decode_candidate(&mon.wf, &cand_heap[i], 20, &msg, &st))
             continue;
+        n_ldpc++;
         int dup = 0;
         for (int k = 0; k < n_seen; k++)
             if (seen_hashes[k] == msg.hash) { dup = 1; break; }
@@ -182,12 +187,15 @@ static void run_decode_pass(void)
         if (rx_cb)
             rx_cb(call, text, snr, hz, is_cq);
     }
+    LOGI("pass blocks=%d max=%d cand=%d top=%d ldpc=%d dec=%d",
+         mon.wf.num_blocks, (int)mon.max_mag, n_cand, n_cand ? cand_heap[0].score : 0, n_ldpc, n_seen);
     monitor_reset(&mon);
 }
 
 static void ft8_task(void *arg)
 {
     (void)arg;
+    portTASK_USES_FLOATING_POINT();
     for (;;) {
         if (!eng_active) {
             vTaskDelay(pdMS_TO_TICKS(50));
