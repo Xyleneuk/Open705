@@ -4,6 +4,8 @@
  * - FT8 / FT4 / JS8Call: Slot A/B progress bar, Country Flag RX rows, Tap-to-QSO,
  *   and automatic ADIF logging to \IC-705\QSOLOG.ADI */
 #include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
 #include "app_math.h"
 #include "img_ws_modes.h"
 #include "theme.h"
@@ -529,6 +531,10 @@ static int f8_auto_qso, f8_last_slot = -1, f8_rx_slot = -1;
 static struct ft8_rx_row f8_rows[FT8_ROWS];
 static volatile int f8_row_n;
 static char f8_target[12];
+static int f8_stage;                    /* 0:CQ, 1:Grid, 2:Rpt, 3:R-Rpt, 4:RR73, 5:73 */
+static int f8_his_snr = -10, f8_retries;
+static char f8_worked[16][12];
+static int f8_worked_n;
 static uint32_t f8_tx_tones[110];
 static float f8_sig_rms;
 static uint32_t f8_tx_cnt, f8_rx_cnt;
@@ -566,10 +572,70 @@ static void f8_push_row(const char *call, const char *msg, int snr, int hz, int 
     else   { m_strcopy(r->cc, "--", sizeof r->cc); r->fc1 = 0x405060; r->fc2 = 0x607080; r->fc3 = 0x405060; }
 }
 
+static int f8_is_worked(const char *call)
+{
+    for (int i = 0; i < f8_worked_n && i < 16; i++)
+        if (!strcmp(f8_worked[i], call)) return 1;
+    return 0;
+}
+
+static void f8_mark_worked(const char *call)
+{
+    if (!call[0] || f8_is_worked(call)) return;
+    m_strcopy(f8_worked[f8_worked_n & 15], call, sizeof f8_worked[0]);
+    if (f8_worked_n < 16) f8_worked_n++;
+}
+
+static void f8_log_completed(const char *call, int snr)
+{
+    if (!call[0] || f8_is_worked(call)) return;
+    static const char *mtags[3] = { "FT8", "FT4", "JS8" };
+    qso_log_add(call, mtags[f8_submode % 3], radio.hz, snr);
+    f8_mark_worked(call);
+}
+
 static void f8_on_rx(const char *call, const char *msg, int snr, int hz, int is_cq)
 {
     f8_rx_cnt++;
     f8_push_row(call, msg, snr, hz, is_cq);
+
+    struct settings s; settings_get(&s);
+    const char *mycall = s.my_call[0] ? s.my_call : "N0CALL";
+    size_t mlen = strlen(mycall);
+
+    /* 1. Check if someone is calling US directly: "<MYCALL> <DXCALL> <TOK3>" */
+    if (!strncmp(msg, mycall, mlen) && msg[mlen] == ' ' && call[0] && strcmp(call, mycall)) {
+        const char *p = msg + mlen + 1;
+        while (*p && *p != ' ') p++;    /* skip sender call */
+        while (*p == ' ') p++;          /* now at 3rd token */
+        m_strcopy(f8_target, call, sizeof f8_target);
+        f8_his_snr = snr;
+        f8_retries = 0;
+        if (f8_rx_slot >= 0) f8_tx_slot = !(f8_rx_slot & 1);
+        if (!strncmp(p, "RR73", 4) || !strncmp(p, "RRR", 3)) {
+            f8_stage = 5;               /* send 73 & log */
+        } else if (!strncmp(p, "73", 2)) {
+            f8_log_completed(call, snr);
+            f8_target[0] = 0; f8_stage = 0;
+        } else if (p[0] == 'R' && (p[1] == '-' || p[1] == '+')) {
+            f8_stage = 4;               /* send RR73 & log */
+        } else if (p[0] == '-' || p[0] == '+') {
+            f8_stage = 3;               /* send R-xx */
+        } else {
+            f8_stage = 2;               /* they sent grid -> send -xx */
+        }
+        return;
+    }
+
+    /* 2. Auto-chase fresh CQ stations when idle in AUTO QSO */
+    if (f8_auto_qso && is_cq && f8_stage == 0 && !f8_target[0] &&
+        call[0] && call[0] != '<' && strcmp(call, mycall) && !f8_is_worked(call)) {
+        m_strcopy(f8_target, call, sizeof f8_target);
+        f8_his_snr = snr;
+        f8_stage = 1;
+        f8_retries = 0;
+        if (f8_rx_slot >= 0) f8_tx_slot = !(f8_rx_slot & 1);
+    }
 }
 
 void img_ws_init(void)
@@ -587,10 +653,26 @@ static void f8_build_and_tx(void)
     grid[4] = 0;
 
     char msg[32];
-    if (f8_target[0])
-        lv_snprintf(msg, sizeof msg, "%s %s %s", f8_target, call, grid);
-    else
+    int finish_qso = 0;
+    if (f8_target[0]) {
+        if (f8_stage == 2)
+            lv_snprintf(msg, sizeof msg, "%s %s %+03d", f8_target, call, f8_his_snr);
+        else if (f8_stage == 3)
+            lv_snprintf(msg, sizeof msg, "%s %s R%+03d", f8_target, call, f8_his_snr);
+        else if (f8_stage == 4) {
+            lv_snprintf(msg, sizeof msg, "%s %s RR73", f8_target, call);
+            finish_qso = 1;
+        } else if (f8_stage == 5) {
+            lv_snprintf(msg, sizeof msg, "%s %s 73", f8_target, call);
+            finish_qso = 1;
+        } else {
+            lv_snprintf(msg, sizeof msg, "%s %s %s", f8_target, call, grid);
+            f8_stage = 1;
+        }
+    } else {
+        f8_stage = 0;
         lv_snprintf(msg, sizeof msg, "%s %s %s", f8_submode == 2 ? "@HB" : "CQ", call, grid);
+    }
 
     uint32_t base_mhz = 1500000u;
     uint8_t tones[110];
@@ -631,10 +713,18 @@ static void f8_build_and_tx(void)
     }
     f8_tx_cnt++;
     f8_push_row(call, msg, 0, 1500, 0);
-    if (f8_target[0]) {
-        static const char *mtags[3] = { "FT8", "FT4", "JS8" };
-        qso_log_add(f8_target, mtags[f8_submode], radio.hz, -5);
-        menu_ui_note("QSO Auto-Logged (ADIF)!");
+    if (finish_qso && f8_target[0]) {
+        f8_log_completed(f8_target, f8_his_snr);
+        menu_ui_note("QSO Complete & Logged!");
+        f8_target[0] = 0;
+        f8_stage = 0;
+        f8_retries = 0;
+    } else if (f8_target[0] && f8_auto_qso) {
+        if (++f8_retries >= 3) {
+            f8_target[0] = 0;
+            f8_stage = 0;
+            f8_retries = 0;
+        }
     }
 }
 
@@ -737,10 +827,10 @@ void ft8_ui_update(void)
 {
     if (!f8_open || !f8_slot_lbl) return;
     static const char *mn[] = { "FT8", "FT4", "JS8" };
-    int slot_s = (f8_submode == 1) ? 7 : 15;
-    int sec = gps.time_ok ? gps.ss : 0;
-    int slot = sec / slot_s;
-    int in_slot = sec % slot_s;
+    int slot_ds = (f8_submode == 1) ? 75 : 150; /* Exact 7.5s for FT4, 15.0s for FT8/JS8 */
+    int ds = gps.time_ok ? ((gps.mm * 60 + gps.ss) * 10 + (int)((xTaskGetTickCount() * portTICK_PERIOD_MS) % 1000) / 100) : 0;
+    int slot = ds / slot_ds;
+    int in_slot = ds % slot_ds;
 
     if (gps.time_ok && slot != f8_rx_slot) {
         f8_rx_slot = slot;
@@ -757,11 +847,11 @@ void ft8_ui_update(void)
     lv_snprintf(h, sizeof h, "%s | SLOT %s | UTC %02d:%02d:%02d | LOG:%lu | %s",
                 mn[f8_submode], f8_tx_slot ? "B(ODD)" : "A(EVN)",
                 gps.hh, gps.mm, gps.ss, (unsigned long)qso_logged_cnt,
-                radio_dig_tx_busy() ? "TX!" : (f8_auto_qso ? "AUTO" : "RX"));
+                radio_dig_tx_busy() ? "TX!" : (f8_auto_qso ? (f8_target[0] ? f8_target : "AUTO") : "RX"));
     lv_label_set_text(f8_slot_lbl, h);
 
     if (f8_slot_bar) {
-        lv_obj_set_width(f8_slot_bar, 4 + (in_slot * 124) / slot_s);
+        lv_obj_set_width(f8_slot_bar, 4 + (in_slot * 124) / slot_ds);
         lv_obj_set_style_bg_color(f8_slot_bar, ui_c(radio_dig_tx_busy() ? 0xFF5A5A : 0x40CEEC), 0);
     }
 
