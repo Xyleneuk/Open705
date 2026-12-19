@@ -1098,7 +1098,7 @@ static void cn_append(char c);
 
 /* RTTY 50 baud, 425 Hz shift (1275 / 1700 Hz) ITA2 Baudot + WMO FM-12 SYNOP parser */
 static float rt_pm, rt_ps, rt_im, rt_qm, rt_is, rt_qs, rt_acc, rt_ph;
-static int rt_state, rt_bit_i, rt_figs;
+static int rt_state, rt_bit_i, rt_figs, rt_prev_mark = 1;
 static uint8_t rt_byte;
 static char syn_tok[8];
 static int syn_tlen, syn_stage;
@@ -1230,29 +1230,31 @@ static void rtty_char(char c)
 
 static void rtty_sample(int16_t s)
 {
-    /* 50 baud, 425 Hz shift (Mark 1275 Hz, Space 1700 Hz) */
+    /* DWD Pinneberg 50 baud, 450 Hz shift USB (Mark = 1725 Hz HIGH, Space = 1275 Hz LOW) */
     float x = (float)s * (1.0f / 32768.0f);
-    rt_pm += 2.0f * PI_F * 1275.0f / FS_AUD;
-    rt_ps += 2.0f * PI_F * 1700.0f / FS_AUD;
+    rt_pm += 2.0f * PI_F * 1725.0f / FS_AUD;
+    rt_ps += 2.0f * PI_F * 1275.0f / FS_AUD;
     if (rt_pm > 2.0f * PI_F) rt_pm -= 2.0f * PI_F;
     if (rt_ps > 2.0f * PI_F) rt_ps -= 2.0f * PI_F;
-    rt_im = 0.97f * rt_im + 0.03f * x * cosf(rt_pm);
-    rt_qm = 0.97f * rt_qm + 0.03f * x * sinf(rt_pm);
-    rt_is = 0.97f * rt_is + 0.03f * x * cosf(rt_ps);
-    rt_qs = 0.97f * rt_qs + 0.03f * x * sinf(rt_ps);
+    rt_im = 0.985f * rt_im + 0.015f * x * cosf(rt_pm);
+    rt_qm = 0.985f * rt_qm + 0.015f * x * sinf(rt_pm);
+    rt_is = 0.985f * rt_is + 0.015f * x * cosf(rt_ps);
+    rt_qs = 0.985f * rt_qs + 0.015f * x * sinf(rt_ps);
     float d = (rt_im * rt_im + rt_qm * rt_qm) - (rt_is * rt_is + rt_qs * rt_qs);
     int mark = d > 0.0f ? 1 : 0;
 
     if (rt_state == 0) {
-        if (!mark) {                    /* Start bit (Space) detected */
+        if (rt_prev_mark && !mark) {    /* True Mark->Space Start bit falling edge */
             rt_state = 1;
             rt_ph = 0.5f;               /* Sample at middle of start bit */
             rt_acc = 0.0f;
             rt_bit_i = 0;
             rt_byte = 0;
         }
+        rt_prev_mark = mark;
         return;
     }
+    rt_prev_mark = mark;
     rt_acc += d;
     rt_ph += 50.0f / FS_AUD;
     if (rt_ph >= 1.0f) {
@@ -1278,7 +1280,8 @@ static void rtty_sample(int16_t s)
 static void on_cn_rtty_wx(lv_event_t *e)
 {
     (void)e;
-    static const uint32_t dwd_hz[3] = { 4583000u, 7646000u, 10100800u };
+    /* Exact USB dial freqs (nominal - 1.5 kHz) for DWD Pinneberg 4583 / 7646 / 10100.8 kHz */
+    static const uint32_t dwd_hz[3] = { 4581500u, 7644500u, 10099300u };
     cn_mode = 3;
     cn_len = 0; cn_buf[0] = 0;
     syn_summary[0] = 0; syn_stage = 0; syn_tlen = 0;
