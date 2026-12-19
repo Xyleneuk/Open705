@@ -163,9 +163,9 @@ static const char *lookup_airline(const char *flt, const char *reg)
  * ============================================================================ */
 #define RADAR_W 116
 #define RADAR_H 110
-#define ACARS_MAX_AC  10
+#define ACARS_MAX_AC  20
 #define ACARS_HIST_N   5
-#define ACARS_VIS_ROWS 3
+#define ACARS_VIS_ROWS 5
 
 struct acars_ac {
     char reg[10];
@@ -175,6 +175,7 @@ struct acars_ac {
     uint32_t fc1, fc2, fc3;
     float lat, lon;
     int valid_pos;
+    int interesting;                    /* 1 = RWY/QNH/ATIS/STAND/GATE/FOB/CPDLC/Wx/Pos */
     uint32_t pos_tick;                  /* FreeRTOS tick when position was last heard */
     uint32_t seen;
     char hist[ACARS_HIST_N][52];
@@ -184,14 +185,94 @@ struct acars_ac {
 static uint16_t radar_buf[RADAR_W * RADAR_H];
 static lv_obj_t *ac_canvas, *ac_hdr, *ac_rng_lbl;
 static lv_obj_t *ac_row_box[ACARS_VIS_ROWS], *ac_row_lbl[ACARS_VIS_ROWS];
-static lv_obj_t *ac_flag_s1[ACARS_VIS_ROWS], *ac_flag_s2[ACARS_VIS_ROWS], *ac_flag_s3[ACARS_VIS_ROWS];
-static lv_obj_t *ac_flag_v[ACARS_VIS_ROWS]; /* vertical cross / airport tower icon */
+static lv_obj_t *ac_logo_box[ACARS_VIS_ROWS], *ac_logo_lbl[ACARS_VIS_ROWS];
 static lv_obj_t *ac_hist_panel, *ac_hist_title, *ac_hist_body;
 static volatile int ac_open;
 static int ac_range_km = 50;            /* default 50 km Heathrow local radar */
 static struct acars_ac ac_list[ACARS_MAX_AC];
-static int ac_count, ac_sel_hist = -1;
+static int ac_count, ac_scroll, ac_sel_hist = -1;
 static uint32_t ac_msg_cnt;
+
+/* Airline brand logo badge (IATA 2-letter code + authentic brand bg/fg colors) */
+struct ac_logo { const char *airline_pfx; const char *code; uint32_t bg; uint32_t fg; };
+static const struct ac_logo ac_logos[] = {
+    { "British Airways", "BA", 0x075AAA, 0xFFFFFF },
+    { "BA ",             "BA", 0x075AAA, 0xFFFFFF },
+    { "easyJet",         "U2", 0xFF6600, 0xFFFFFF },
+    { "Ryanair",         "FR", 0x073590, 0xF1C933 },
+    { "Virgin",          "VS", 0xD90A2C, 0xFFFFFF },
+    { "Emirates",        "EK", 0xD71921, 0xFFFFFF },
+    { "Jet2",            "LS", 0xD81E05, 0xFFFFFF },
+    { "TUI",             "BY", 0x009FE3, 0xFFFFFF },
+    { "Lufthansa",       "LH", 0x05164D, 0xFFAD00 },
+    { "Air France",      "AF", 0x002157, 0xFFFFFF },
+    { "KLM",             "KL", 0x00A1DE, 0xFFFFFF },
+    { "United",          "UA", 0x00338D, 0xFFFFFF },
+    { "American",        "AA", 0x0078D2, 0xFFFFFF },
+    { "Delta",           "DL", 0x003366, 0xE31837 },
+    { "Qatar",           "QR", 0x5C0632, 0xFFFFFF },
+    { "Singapore",       "SQ", 0x002569, 0xF0AB00 },
+    { "Etihad",          "EY", 0xBD8B13, 0x111111 },
+    { "Aer Lingus",      "EI", 0x006272, 0xFFFFFF },
+    { "Saudia",          "SV", 0x006C35, 0xFFFFFF },
+    { "Turkish",         "TK", 0xC70A0C, 0xFFFFFF },
+    { "Swiss",           "LX", 0xCC0000, 0xFFFFFF },
+    { "Iberia",          "IB", 0xD7192D, 0xFFCC00 },
+    { "Air Canada",      "AC", 0xF01428, 0xFFFFFF },
+    { "Ground Station",  "TW", 0xFFB840, 0x111111 },
+};
+
+static void lookup_logo(const struct acars_ac *a, char *code, uint32_t *bg, uint32_t *fg)
+{
+    for (int i = 0; i < (int)(sizeof ac_logos / sizeof ac_logos[0]); i++) {
+        size_t n = strlen(ac_logos[i].airline_pfx);
+        if (!memcmp(a->airline, ac_logos[i].airline_pfx, n)) {
+            m_strcopy(code, ac_logos[i].code, 4);
+            *bg = ac_logos[i].bg; *fg = ac_logos[i].fg;
+            return;
+        }
+    }
+    if (!memcmp(a->reg, "ET-", 3)) { m_strcopy(code, "ET", 4); *bg = 0x078930; *fg = 0xFCDD09; return; }
+    if (!memcmp(a->reg, "B-",  2)) { m_strcopy(code, "CN", 4); *bg = 0xDE2910; *fg = 0xFFDE00; return; }
+    if (!memcmp(a->reg, "N",   1) && a->reg[1] >= '1' && a->reg[1] <= '9') {
+        m_strcopy(code, "US", 4); *bg = 0x284578; *fg = 0xFFFFFF; return;
+    }
+    if (a->flt[0] >= 'A' && a->flt[0] <= 'Z' && a->flt[1] >= 'A' && a->flt[1] <= 'Z') {
+        code[0] = a->flt[0]; code[1] = a->flt[1]; code[2] = 0;
+        *bg = 0x2B4865; *fg = 0xFFFFFF; return;
+    }
+    m_strcopy(code, (a->cc[0] && a->cc[0] != '-') ? a->cc : "AC", 4);
+    *bg = 0x2A3B52; *fg = 0xD0E4F8;
+}
+
+/* Format flight number with hyphen: "BA0679" -> "BA-0679", "LS22KW" -> "LS-22KW" */
+static void fmt_flight(const char *flt, char *out, int out_sz)
+{
+    if (!flt || !flt[0]) { out[0] = 0; return; }
+    if (flt[0] >= 'A' && flt[0] <= 'Z' && flt[1] >= 'A' && flt[1] <= 'Z') {
+        int split = (flt[2] >= 'A' && flt[2] <= 'Z' && flt[3] >= '0' && flt[3] <= '9') ? 3 : 2;
+        lv_snprintf(out, (size_t)out_sz, "%.*s-%s", split, flt, flt + split);
+    } else {
+        m_strcopy(out, flt, (size_t)out_sz);
+    }
+}
+
+static int is_interesting_msg(const char *s, int has_pos)
+{
+    if (has_pos) return 1;
+    static const char *const keys[] = {
+        "RWY", "RUNWAY", "QNH", "ATIS", "STAND", "GATE", "FOB", "ETA",
+        "CPDLC", "ATC", "Weather", "Dispatch", "Takeoff", "Landed",
+        "Delay", "Fault", "Emerg", "MAYDAY", "DIVERT", "CPT", "00ft"
+    };
+    size_t slen = strlen(s);
+    for (int i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++) {
+        size_t klen = strlen(keys[i]);
+        for (size_t j = 0; j + klen <= slen; j++)
+            if (!memcmp(s + j, keys[i], klen)) return 1;
+    }
+    return 0;
+}
 
 /* 2400 bd ARINC 618 MSK demodulator (verified on live Heathrow EGLL recording):
  * 1800 Hz mixer + 2-pole 1100 Hz Butterworth LPF + baseband FM discriminator +
@@ -555,6 +636,12 @@ static void acars_handle_frame(const char *buf, int len)
             m_strcopy(ac_list[slot].cc, "--", sizeof ac_list[slot].cc);
             ac_list[slot].fc1 = 0x406080; ac_list[slot].fc2 = 0x6080A0; ac_list[slot].fc3 = 0x406080;
         }
+    } else if (slot < ac_count - 1) {
+        /* Move active aircraft straight to the top of the list on every new message! */
+        struct acars_ac tmp = ac_list[slot];
+        memmove(&ac_list[slot], &ac_list[slot + 1], sizeof(ac_list[0]) * (size_t)(ac_count - 1 - slot));
+        slot = ac_count - 1;
+        ac_list[slot] = tmp;
     }
     if (flt[0])
         m_strcopy(ac_list[slot].flt, flt, sizeof ac_list[slot].flt);
@@ -578,6 +665,8 @@ static void acars_handle_frame(const char *buf, int len)
     }
     char hsum[42];
     acars_human_summary(buf, len, hsum, sizeof hsum);
+    if (is_interesting_msg(hsum, lat < 900.0f))
+        ac_list[slot].interesting = 1;
     lv_snprintf(ac_list[slot].hist[hi], sizeof ac_list[slot].hist[0],
                 "%02d:%02d %s", gps.hh, gps.mm, hsum);
 }
@@ -763,20 +852,29 @@ static void on_ac_rng(lv_event_t *e)
     radar_redraw();
 }
 
+static void on_ac_up(lv_event_t *e) { (void)e; if (ac_scroll > 0) ac_scroll--; }
+static void on_ac_dn(lv_event_t *e)
+{
+    (void)e;
+    if (ac_scroll + ACARS_VIS_ROWS < ac_count) ac_scroll++;
+}
+
 static void on_ac_row(lv_event_t *e)
 {
     int r = (int)(intptr_t)lv_event_get_user_data(e);
-    int idx = ac_count - 1 - r;
+    int idx = ac_count - 1 - (ac_scroll + r);
     if (idx < 0 || idx >= ac_count || !ac_hist_panel) return;
     ac_sel_hist = idx;
     const struct acars_ac *a = &ac_list[idx];
+    char flt_f[12];
+    fmt_flight(a->flt, flt_f, sizeof flt_f);
     char title[64];
-    if (a->flt[0])
-        lv_snprintf(title, sizeof title, "[%s] %s / %s (%s)", a->cc, a->reg, a->flt, a->airline);
+    if (flt_f[0])
+        lv_snprintf(title, sizeof title, "%s %s (%s)", flt_f, a->reg, a->airline);
     else
-        lv_snprintf(title, sizeof title, "[%s] %s (%s) - %d msgs", a->cc, a->reg, a->airline, a->hist_n);
+        lv_snprintf(title, sizeof title, "%s (%s) - %d msgs", a->reg, a->airline, a->hist_n);
     lv_label_set_text(ac_hist_title, title);
-    char body[ACARS_HIST_N * 52]; body[0] = 0;
+    char body[ACARS_HIST_N * 56]; body[0] = 0;
     for (int i = 0; i < a->hist_n; i++) {
         m_strcat(body, a->hist[i], sizeof body);
         m_strcat(body, "\n", sizeof body);
@@ -808,30 +906,29 @@ void acars_ui_open(lv_obj_t *parent)
     ac_rng_lbl = ui_text(parent, &ui_font_semi_12, UI_CYAN, "150km");
     lv_obj_set_pos(ac_rng_lbl, 11, 36);
 
-    /* Right side: 3 clickable aircraft rows with country flag stripe + details */
+    /* Right side: 5 compact clickable aircraft rows with Airline Brand Logo Badge + scroll */
+    ac_scroll = 0;
     for (int r = 0; r < ACARS_VIS_ROWS; r++) {
-        ac_row_box[r] = ui_box(parent, 130, 34 + r * 34, 342, 32);
-        ui_panel_style(ac_row_box[r], 4, UI_BG1, UI_KEY, UI_EDGE);
+        ac_row_box[r] = ui_box(parent, 130, 34 + r * 20, 320, 19);
+        ui_panel_style(ac_row_box[r], 3, UI_BG1, UI_KEY, UI_EDGE);
         lv_obj_add_flag(ac_row_box[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(ac_row_box[r], on_ac_row, LV_EVENT_CLICKED, (void *)(intptr_t)r);
 
-        ac_flag_s1[r] = ui_box(ac_row_box[r], 5,  5, 18, 7);
-        ac_flag_s2[r] = ui_box(ac_row_box[r], 5, 12, 18, 7);
-        ac_flag_s3[r] = ui_box(ac_row_box[r], 5, 19, 18, 7);
-        ac_flag_v[r]  = ui_box(ac_row_box[r], 12, 5,  4, 21);
-        lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_TRANSP, 0);
-        lv_obj_set_style_bg_opa(ac_flag_v[r],  LV_OPA_TRANSP, 0);
-        lv_obj_remove_flag(ac_flag_s1[r], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(ac_flag_s2[r], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(ac_flag_s3[r], LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(ac_flag_v[r],  LV_OBJ_FLAG_CLICKABLE);
+        ac_logo_box[r] = ui_box(ac_row_box[r], 3, 2, 26, 15);
+        lv_obj_set_style_radius(ac_logo_box[r], 3, 0);
+        lv_obj_set_style_bg_opa(ac_logo_box[r], LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(ac_logo_box[r], LV_OBJ_FLAG_CLICKABLE);
+        ac_logo_lbl[r] = ui_text(ac_logo_box[r], &ui_font_semi_12, UI_FG, "");
+        lv_obj_center(ac_logo_lbl[r]);
 
-        ac_row_lbl[r] = ui_text(ac_row_box[r], &ui_font_semi_12, UI_FG, r == 0 ? "Listening 2400bd MSK (tap plane for msgs)" : "");
-        lv_obj_set_pos(ac_row_lbl[r], 28, 2);
-        lv_obj_set_width(ac_row_lbl[r], 308);
+        ac_row_lbl[r] = ui_text(ac_row_box[r], &ui_font_semi_12, UI_FG,
+                                r == 0 ? "Listening ACARS / VDL2 (tap plane for msgs)" : "");
+        lv_obj_set_pos(ac_row_lbl[r], 33, 2);
+        lv_obj_set_width(ac_row_lbl[r], 284);
+        lv_label_set_long_mode(ac_row_lbl[r], LV_LABEL_LONG_CLIP);
     }
+    mk_small_btn(parent, 453, 34, 21, 48, "^", on_ac_up);
+    mk_small_btn(parent, 453, 85, 21, 48, "v", on_ac_dn);
 
     mk_small_btn(parent,   8, 138, 102, 25, "131.525 AM", on_ac_tune1);
     mk_small_btn(parent, 114, 138, 102, 25, "131.725 AM", on_ac_tune2);
@@ -856,7 +953,7 @@ void acars_ui_close(void)
     vdl2_stop();
     ac_canvas = ac_hdr = ac_rng_lbl = ac_hist_panel = ac_hist_title = ac_hist_body = NULL;
     for (int r = 0; r < ACARS_VIS_ROWS; r++)
-        ac_row_box[r] = ac_row_lbl[r] = ac_flag_s1[r] = ac_flag_s2[r] = ac_flag_s3[r] = ac_flag_v[r] = NULL;
+        ac_row_box[r] = ac_row_lbl[r] = ac_logo_box[r] = ac_logo_lbl[r] = NULL;
 }
 
 void acars_ui_update(void)
@@ -883,64 +980,46 @@ void acars_ui_update(void)
         char r[16]; lv_snprintf(r, sizeof r, "%dkm", ac_range_km);
         lv_label_set_text(ac_rng_lbl, r);
     }
+    if (ac_scroll > 0 && ac_scroll + ACARS_VIS_ROWS > ac_count)
+        ac_scroll = ac_count > ACARS_VIS_ROWS ? ac_count - ACARS_VIS_ROWS : 0;
     for (int r = 0; r < ACARS_VIS_ROWS; r++) {
-        int idx = ac_count - 1 - r;
+        int idx = ac_count - 1 - (ac_scroll + r);
         if (idx >= 0 && idx < ac_count) {
             const struct acars_ac *a = &ac_list[idx];
-            int is_gnd = (strlen(a->reg) >= 4 && !memcmp(a->reg + strlen(a->reg) - 4, "-GND", 4));
-            lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_COVER, 0);
-            lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_COVER, 0);
-            lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_COVER, 0);
-            if (is_gnd) {
-                /* Airport Control Tower icon: sky-blue top, cyan cab, slate tower shaft */
-                lv_obj_set_pos(ac_flag_s1[r], 5, 5);   lv_obj_set_size(ac_flag_s1[r], 18, 5);
-                lv_obj_set_pos(ac_flag_s2[r], 7, 10);  lv_obj_set_size(ac_flag_s2[r], 14, 4);
-                lv_obj_set_pos(ac_flag_s3[r], 5, 22);  lv_obj_set_size(ac_flag_s3[r], 18, 4);
-                lv_obj_set_pos(ac_flag_v[r], 11, 14);  lv_obj_set_size(ac_flag_v[r], 6,  8);
-                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0x40CEEC), 0);
-                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(0xFFB840), 0);
-                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0x60DC8C), 0);
-                lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xDCE8F4), 0);
-                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_COVER, 0);
-            } else if (!strcmp(a->cc, "UK")) {
-                /* England St George's Cross: crisp white field + red cross */
-                lv_obj_set_pos(ac_flag_s1[r], 5,  5);  lv_obj_set_size(ac_flag_s1[r], 18, 7);
-                lv_obj_set_pos(ac_flag_s2[r], 5, 12);  lv_obj_set_size(ac_flag_s2[r], 18, 7);
-                lv_obj_set_pos(ac_flag_s3[r], 5, 19);  lv_obj_set_size(ac_flag_s3[r], 18, 7);
-                lv_obj_set_pos(ac_flag_v[r], 12,  5);  lv_obj_set_size(ac_flag_v[r],  4, 21);
-                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0xFFFFFF), 0);
-                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(0xCE1124), 0);
-                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0xFFFFFF), 0);
-                lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xCE1124), 0);
-                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_COVER, 0);
-            } else {
-                lv_obj_set_pos(ac_flag_s1[r], 5,  5);  lv_obj_set_size(ac_flag_s1[r], 18, 7);
-                lv_obj_set_pos(ac_flag_s2[r], 5, 12);  lv_obj_set_size(ac_flag_s2[r], 18, 7);
-                lv_obj_set_pos(ac_flag_s3[r], 5, 19);  lv_obj_set_size(ac_flag_s3[r], 18, 7);
-                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(a->fc1), 0);
-                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(a->fc2), 0);
-                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(a->fc3), 0);
-                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_TRANSP, 0);
-            }
+            char code[4]; uint32_t lbg = 0x2A3B52, lfg = 0xFFFFFF;
+            lookup_logo(a, code, &lbg, &lfg);
+            lv_obj_set_style_bg_opa(ac_logo_box[r], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_color(ac_logo_box[r], ui_c(lbg), 0);
+            lv_obj_set_style_text_color(ac_logo_lbl[r], ui_c(lfg), 0);
+            lv_label_set_text(ac_logo_lbl[r], code);
+
+            /* Highlight interesting messages (RWY/QNH/ATIS/STAND/FOB/Dispatch/Pos) with gold border! */
+            lv_obj_set_style_border_color(ac_row_box[r], ui_c(a->interesting ? 0xFFB840 : UI_EDGE), 0);
+
+            char flt_f[12];
+            fmt_flight(a->flt, flt_f, sizeof flt_f);
             const char *last_m = a->hist_n > 0 ? a->hist[a->hist_n - 1] : "";
             if (strlen(last_m) > 6) last_m += 6;
             char txt[96];
+            const char *star = a->interesting ? "* " : "";
             if (a->valid_pos) {
                 float dk, brg;
                 dist_bearing_km(lat, lon, a->lat, a->lon, &dk, &brg);
-                lv_snprintf(txt, sizeof txt, "%s %s %s %dkm\n%s | %.20s",
-                            a->reg, a->flt, is_gnd ? "APT" : a->cc, (int)dk,
-                            is_gnd ? "Airport" : a->airline, last_m);
+                if (flt_f[0])
+                    lv_snprintf(txt, sizeof txt, "%s%s %s %dkm %.18s", star, flt_f, a->reg, (int)dk, last_m);
+                else
+                    lv_snprintf(txt, sizeof txt, "%s%s %dkm %.22s", star, a->reg, (int)dk, last_m);
+            } else if (flt_f[0]) {
+                lv_snprintf(txt, sizeof txt, "%s%s %s | %.20s", star, flt_f, a->reg, last_m);
             } else {
-                lv_snprintf(txt, sizeof txt, "%s %s (%s)\n%s | %.20s",
-                            a->reg, a->flt, a->cc, a->airline, last_m);
+                lv_snprintf(txt, sizeof txt, "%s%s | %.26s", star, a->reg, last_m);
             }
+            lv_obj_set_style_text_color(ac_row_lbl[r], ui_c(a->interesting ? 0xFFE699 : UI_FG), 0);
             lv_label_set_text(ac_row_lbl[r], txt);
         } else {
-            lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_TRANSP, 0);
-            lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_TRANSP, 0);
-            lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_TRANSP, 0);
-            lv_obj_set_style_bg_opa(ac_flag_v[r],  LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(ac_logo_box[r], LV_OPA_TRANSP, 0);
+            lv_label_set_text(ac_logo_lbl[r], "");
+            lv_obj_set_style_border_color(ac_row_box[r], ui_c(UI_EDGE), 0);
             if (ac_count > 0) lv_label_set_text(ac_row_lbl[r], "");
         }
     }
