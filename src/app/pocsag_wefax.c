@@ -414,11 +414,12 @@ static void flex_parse_frame(void)
         int mstart = (int)((vw >> 7) & 0x7Fu);
         if (vtype == 5) {               /* Alphanumeric FLEX message */
             int mlen = (int)((vw >> 14) & 0x7Fu);
-            if (mstart < vec_start || mstart >= 88 || mlen < 2) continue;
+            if (mstart < vec_start || mstart >= 88 || mlen < 2 || mstart + mlen > 88) continue;
             char txt[POCSAG_MSG_LEN];
             int tl = 0;
             for (int k = 1; k < mlen && (mstart + k) < 88 && tl < POCSAG_MSG_LEN - 1; k++) {
                 uint32_t mw = flx.frame_w[mstart + k];
+                if (mw == 0u || mw == 0xFFFFFFFFu) break; /* idle fill */
                 if (!flex_bch_repair(&mw)) continue;
                 int c0 = (k == 1) ? 1 : 0; /* skip signature byte in word 1 */
                 for (int c = c0; c < 3 && tl < POCSAG_MSG_LEN - 1; c++) {
@@ -429,25 +430,29 @@ static void flex_parse_frame(void)
                 }
             }
             txt[tl] = 0;
-            if (tl > 0) flex_push_msg(cap, txt);
+            if (tl >= 2) flex_push_msg(cap, txt);
         } else if (vtype == 3 || vtype == 4) {  /* Numeric FLEX message */
             int mlen = (int)((vw >> 14) & 7u) + 1;
-            if (mstart < vec_start || mstart >= 88) continue;
+            if (mstart < vec_start || mstart >= 88 || mstart + mlen > 88) continue;
             static const char nbcd[16] = "0123456789 U -][";
             char txt[POCSAG_MSG_LEN];
-            int tl = 0;
+            int tl = 0, digits = 0, junk = 0;
             for (int k = 0; k < mlen && (mstart + k) < 88 && tl < POCSAG_MSG_LEN - 1; k++) {
                 uint32_t mw = flx.frame_w[mstart + k];
+                if (mw == 0u || mw == 0xFFFFFFFFu) break; /* idle fill - never message data! */
                 if (!flex_bch_repair(&mw)) continue;
                 int start_nib = (k == 0) ? 1 : 0;
                 for (int nib = start_nib; nib < 5 && tl < POCSAG_MSG_LEN - 1; nib++) {
                     uint32_t v = (mw >> (nib * 4)) & 0xFu;
-                    txt[tl++] = nbcd[v];
+                    char ch = nbcd[v];
+                    if (ch >= '0' && ch <= '9') digits++;
+                    else if (ch == '[' || ch == ']' || ch == 'U') junk++;
+                    txt[tl++] = ch;
                 }
             }
             while (tl > 0 && txt[tl - 1] == ' ') tl--;
             txt[tl] = 0;
-            if (tl > 0) flex_push_msg(cap, txt);
+            if (tl >= 3 && digits >= 3 && junk * 4 < tl) flex_push_msg(cap, txt);
         }
     }
 }
