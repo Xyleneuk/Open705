@@ -2,8 +2,12 @@
  * (120 LPM, 1500-2300 Hz USB, e.g. Northwood GYA 4610/8040/11087 kHz)
  * decoders running on Open705's 16 kHz receive audio stream. */
 #include "pocsag_wefax.h"
+#include "app_math.h"
 #include "theme.h"
 #include "radio.h"
+#include "menu_ui.h"
+#include "fat.h"
+#include "remote.h"
 #include "lib.h"
 
 #define AUDIO_FS 16000
@@ -201,26 +205,75 @@ static void pocsag_sample(int16_t s)
 }
 
 /* ============================================================================
- * 2. HF WEFAX DECODER (16 kHz USB audio -> 1500..2300 Hz -> 400x150 canvas)
+ * 2. HF WEFAX DECODER (16 kHz USB -> 1900 Hz I/Q FM Discriminator ->
+ *    400x150 live preview + full 400x500 8-bit BMP chart capture & SD/Web save)
  * ============================================================================ */
 #define WF_W 400
 #define WF_H 150
+#define WF_FULL_H 500                           /* 250 seconds = full weather fax chart */
+#define WF_BMP_HDR (14 + 40 + 1024)             /* 8-bit greyscale BMP header */
 #define WF_SAMPLES_PER_LINE (AUDIO_FS / 2)      /* 120 LPM = 2 lines/sec = 8000 samples */
+#define WF_PI 3.14159265f
 
-static uint16_t wf_buf[WF_W * WF_H];            /* RGB565 canvas buffer */
+static uint16_t wf_buf[WF_W * WF_H];            /* RGB565 live preview canvas */
+static uint8_t wf_bmp[WF_BMP_HDR + WF_W * WF_FULL_H] __attribute__((aligned(4)));
 
 static struct {
     volatile int active;
-    int last_sign;
-    int zc_count;
+    float ph, fi, fq, pi, pq, dacc;
     int pix_samples;
-    int cur_x;
-    int cur_y;
+    int cur_x, cur_y, full_y;
     int shift_x;
+    uint32_t col_sum[WF_W];                     /* auto-margin black-bar tracker */
     volatile int tone_hz;
     volatile uint32_t lines;
     volatile uint32_t dirty;
+    volatile int want_save;
 } wf;
+
+static void wf_put_le16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wf_put_le32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
+
+static uint32_t wf_build_bmp_hdr(int rows)
+{
+    if (rows < 16) rows = 16;
+    if (rows > WF_FULL_H) rows = WF_FULL_H;
+    uint32_t img_sz = (uint32_t)WF_W * (uint32_t)rows;
+    uint32_t tot = WF_BMP_HDR + img_sz;
+    memset(wf_bmp, 0, WF_BMP_HDR);
+    wf_bmp[0] = 'B'; wf_bmp[1] = 'M';
+    wf_put_le32(wf_bmp + 2, tot);
+    wf_put_le32(wf_bmp + 10, WF_BMP_HDR);
+    wf_put_le32(wf_bmp + 14, 40);               /* BITMAPINFOHEADER */
+    wf_put_le32(wf_bmp + 18, WF_W);
+    wf_put_le32(wf_bmp + 22, (uint32_t)(-rows));/* negative = top-down rows */
+    wf_put_le16(wf_bmp + 26, 1);                /* planes */
+    wf_put_le16(wf_bmp + 28, 8);                /* 8-bit greyscale */
+    wf_put_le32(wf_bmp + 34, img_sz);
+    wf_put_le32(wf_bmp + 46, 256);              /* palette entries */
+    for (int i = 0; i < 256; i++) {
+        uint8_t *e = wf_bmp + 54 + i * 4;
+        e[0] = e[1] = e[2] = (uint8_t)i;
+        e[3] = 0;
+    }
+    return tot;
+}
+
+const uint8_t *wefax_get_bmp(uint32_t *out_len)
+{
+    uint32_t tot = wf_build_bmp_hdr(wf.full_y > 0 ? wf.full_y : WF_H);
+    if (out_len) *out_len = tot;
+    return wf_bmp;
+}
+
+void wefax_file_poll(void)
+{
+    if (!wf.want_save || !ic705_dir)
+        return;
+    wf.want_save = 0;
+    uint32_t tot = wf_build_bmp_hdr(wf.full_y > 0 ? wf.full_y : WF_H);
+    fat_write(ic705_dir, "WEFAX.BMP", wf_bmp, tot, 0x5B87, 0);
+}
 
 static uint16_t gray565(int v)
 {
@@ -231,28 +284,53 @@ static uint16_t gray565(int v)
 
 static void wefax_sample(int16_t s)
 {
-    /* Zero-crossing frequency estimator over each pixel window (20 samples @ 16 kHz).
-     * 1500 Hz -> ~3.75 crossings/20 samples; 2300 Hz -> ~5.75 crossings/20 samples.
-     * Accumulate over 20 samples (8000 / 400 = 20 samples per horizontal pixel). */
-    int sign = s >= 0 ? 1 : -1;
-    if (sign != wf.last_sign) {
-        wf.last_sign = sign;
-        wf.zc_count++;
-    }
+    /* Razor-sharp quadrature 1900 Hz I/Q FM discriminator (zero multi-pixel smear!) */
+    float x = (float)s * (1.0f / 32768.0f);
+    wf.ph += 2.0f * WF_PI * 1900.0f / (float)AUDIO_FS;
+    if (wf.ph > 2.0f * WF_PI) wf.ph -= 2.0f * WF_PI;
+    float ci = x * m_cosf(wf.ph);
+    float cq = -x * m_sinf(wf.ph);
+    wf.fi = 0.72f * wf.fi + 0.28f * ci;
+    wf.fq = 0.72f * wf.fq + 0.28f * cq;
+
+    float num = wf.fq * wf.pi - wf.fi * wf.pq;
+    float den = wf.fi * wf.fi + wf.fq * wf.fq + 1e-6f;
+    wf.pi = wf.fi;
+    wf.pq = wf.fq;
+    /* Instantaneous frequency offset in Hz (1500..2300 Hz -> -400..+400 Hz) */
+    float df = (num / den) * ((float)AUDIO_FS / (2.0f * WF_PI));
+    if (df < -600.0f) df = -600.0f;
+    if (df >  600.0f) df =  600.0f;
+    wf.dacc += df;
+
     if (++wf.pix_samples >= (WF_SAMPLES_PER_LINE / WF_W)) {
-        /* Instantaneous frequency estimate: zc_count * (AUDIO_FS / 2) / pix_samples */
-        int hz = wf.zc_count * (AUDIO_FS / 2) / wf.pix_samples;
-        wf.tone_hz = (wf.tone_hz * 7 + hz) / 8;
-        int lum = (wf.tone_hz - 1500) * 255 / 800;
-        int px = (wf.cur_x + wf.shift_x) % WF_W;
-        wf_buf[wf.cur_y * WF_W + px] = gray565(lum);
-        wf.zc_count = 0;
+        float hz = 1900.0f + (wf.dacc / (float)wf.pix_samples);
+        wf.dacc = 0.0f;
         wf.pix_samples = 0;
+        wf.tone_hz = (wf.tone_hz * 3 + (int)hz) / 4;
+
+        /* Map 1500 Hz (black) .. 2300 Hz (white) with crisp contrast */
+        int lum = (int)((hz - 1500.0f) * (255.0f / 800.0f));
+        if (lum < 0) lum = 0;
+        if (lum > 255) lum = 255;
+
+        int raw_x = wf.cur_x;
+        wf.col_sum[raw_x] = (wf.col_sum[raw_x] * 7u + (uint32_t)lum) / 8u;
+        int px = (raw_x + wf.shift_x) % WF_W;
+        wf_buf[wf.cur_y * WF_W + px] = gray565(lum);
+        if (wf.full_y < WF_FULL_H)
+            wf_bmp[WF_BMP_HDR + wf.full_y * WF_W + px] = (uint8_t)lum;
+
         if (++wf.cur_x >= WF_W) {
             wf.cur_x = 0;
             wf.lines++;
+            if (wf.full_y < WF_FULL_H) {
+                wf.full_y++;
+            } else {
+                memmove(wf_bmp + WF_BMP_HDR, wf_bmp + WF_BMP_HDR + WF_W,
+                        (size_t)(WF_W * (WF_FULL_H - 1)));
+            }
             if (++wf.cur_y >= WF_H) {
-                /* Scroll image up by 1 row */
                 memmove(wf_buf, wf_buf + WF_W, (size_t)(WF_W * (WF_H - 1)) * sizeof(uint16_t));
                 wf.cur_y = WF_H - 1;
             }
@@ -399,7 +477,8 @@ static void on_wf_clear(lv_event_t *e)
 {
     (void)e;
     memset(wf_buf, 0, sizeof wf_buf);
-    wf.cur_x = wf.cur_y = 0;
+    memset(wf_bmp + WF_BMP_HDR, 0, WF_W * WF_FULL_H);
+    wf.cur_x = wf.cur_y = wf.full_y = 0;
     wf.lines = 0;
     wf.dirty++;
 }
@@ -407,7 +486,25 @@ static void on_wf_clear(lv_event_t *e)
 static void on_wf_shift(lv_event_t *e)
 {
     (void)e;
-    wf.shift_x = (wf.shift_x + 25) % WF_W;
+    /* Auto-align darkest 16-px black margin bar to x=0, else nudge +25 px */
+    uint32_t best = 0xFFFFFFFFu;
+    int best_x = -1;
+    for (int x = 0; x < WF_W; x++) {
+        uint32_t s = 0;
+        for (int k = 0; k < 16; k++) s += wf.col_sum[(x + k) % WF_W];
+        if (s < best) { best = s; best_x = x; }
+    }
+    int want = (best_x >= 0) ? ((WF_W - best_x) % WF_W) : ((wf.shift_x + 25) % WF_W);
+    if (want == wf.shift_x) want = (wf.shift_x + 25) % WF_W;
+    wf.shift_x = want;
+    menu_ui_note("WEFAX Margin Aligned");
+}
+
+static void on_wf_save(lv_event_t *e)
+{
+    (void)e;
+    wf.want_save = 1;
+    menu_ui_note("Saved \\IC-705\\WEFAX.BMP!");
 }
 
 void wefax_ui_open(lv_obj_t *parent)
@@ -417,11 +514,12 @@ void wefax_ui_open(lv_obj_t *parent)
     radio_want_audio = 1;
     wf_shown_dirty = wf.dirty - 1;
 
-    small_btn(parent, 12,  34, 72, 26, "4610 USB",  on_wf_freq, (void *)(uintptr_t)4610000u,  0);
-    small_btn(parent, 88,  34, 72, 26, "8040 USB",  on_wf_freq, (void *)(uintptr_t)8040000u,  0);
-    small_btn(parent, 164, 34, 78, 26, "11087 USB", on_wf_freq, (void *)(uintptr_t)11087000u, 0);
-    small_btn(parent, 248, 34, 62, 26, "PHASE",     on_wf_shift, 0, 0);
-    small_btn(parent, 316, 34, 62, 26, "CLEAR",     on_wf_clear, 0, 0);
+    small_btn(parent,  12, 34, 74, 26, "3853 DWD", on_wf_freq, (void *)(uintptr_t)3853100u, 0);
+    small_btn(parent,  90, 34, 74, 26, "4608 GYA", on_wf_freq, (void *)(uintptr_t)4608100u, 0);
+    small_btn(parent, 168, 34, 74, 26, "7878 DWD", on_wf_freq, (void *)(uintptr_t)7878100u, 0);
+    small_btn(parent, 246, 34, 68, 26, "PHASE",    on_wf_shift, 0, 0);
+    small_btn(parent, 318, 34, 72, 26, "SAVE BMP", on_wf_save,  0, 0);
+    small_btn(parent, 394, 34, 74, 26, "CLEAR",    on_wf_clear, 0, 0);
 
     wf_status = ui_text(parent, &ui_font_semi_12, UI_CYAN, "WEFAX 120 LPM...");
     lv_obj_set_pos(wf_status, 12, 66);

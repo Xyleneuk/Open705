@@ -418,6 +418,7 @@ static void card_poll(void)
     wifi_file_poll();
     mem_file_poll();
     qso_log_poll();
+    wefax_file_poll();
 }
 
 

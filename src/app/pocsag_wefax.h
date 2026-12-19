@@ -17,4 +17,8 @@ void wefax_ui_open(lv_obj_t *parent);
 void wefax_ui_close(void);
 void wefax_ui_update(void);
 
+/* SD save poll (remote_task) and live full-chart BMP for /wefax.bmp */
+void wefax_file_poll(void);
+const uint8_t *wefax_get_bmp(uint32_t *out_len);
+
 #endif

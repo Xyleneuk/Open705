@@ -65,6 +65,7 @@
 
 extern const char web_page[], web_page_end[];
 extern const char *qso_log_get_adif(uint32_t *out_len);
+extern const uint8_t *wefax_get_bmp(uint32_t *out_len);
 extern int dig_web_get_json(char *out, int max);
 extern int dig_web_handle_tx(const char *req, char *resp, int resp_sz);
 static char dig_json_buf[2048];
@@ -627,6 +628,15 @@ static void serve(struct conn *c, char *body, int body_len)
     }
     if (password[0] && (!param(q, "p", pass, sizeof pass) || strcmp(pass, password))) {
         reply_short(c, "403 Forbidden");
+        return;
+    }
+    if (!strcmp(path, "/wefax.bmp")) {
+        uint32_t n = 0;
+        const uint8_t *bmp = wefax_get_bmp(&n);
+        reply_start(c, "200 OK", "image/bmp", (int)n);
+        c->body = B_PAGE;
+        c->src = bmp;
+        c->src_left = n;
         return;
     }
     if (!strcmp(path, "/dig_rx")) {
