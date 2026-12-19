@@ -727,22 +727,21 @@ static void radar_redraw(void)
 
 static void on_ac_tune1(lv_event_t *e) { (void)e; vdl2_stop(); radio_want_audio = 1; radio_want_filter = 0; radio_request(131525000u, RADIO_AM); }
 static void on_ac_tune2(lv_event_t *e) { (void)e; vdl2_stop(); radio_want_audio = 1; radio_want_filter = 0; radio_request(131725000u, RADIO_AM); }
+static int vdl2_freq_idx;
 static void on_ac_vdl2(lv_event_t *e)
 {
     (void)e;
-    if (vdl2_is_on()) {
-        vdl2_stop();
-        radio_want_audio = 1;
-        radio_want_filter = 0;
-        radio_request(131725000u, RADIO_AM);
-        menu_ui_note("ACARS 131.725 AM");
-    } else {
-        radio_want_audio = 0;           /* free SHARC slot 0 for 24 kHz IQ */
-        radio_want_filter = 0;
-        radio_request(136975000u, RADIO_AM);
-        vdl2_start();
-        menu_ui_note("VDL2 136.975 D8PSK (24kHz IQ)");
-    }
+    static const uint32_t vdl2_hz[5] = { 136725000u, 136775000u, 136825000u, 136875000u, 136975000u };
+    static const char *const vdl2_nm[5] = {
+        "VDL2 136.725 ARINC", "VDL2 136.775 SITA", "VDL2 136.825 ARINC2",
+        "VDL2 136.875 SITA2", "VDL2 136.975 CSC"
+    };
+    radio_want_audio = 0;           /* free SHARC slot 0 for 24 kHz IQ */
+    radio_want_filter = 0;
+    radio_request(vdl2_hz[vdl2_freq_idx], RADIO_AM);
+    if (!vdl2_is_on()) vdl2_start();
+    menu_ui_note(vdl2_nm[vdl2_freq_idx]);
+    vdl2_freq_idx = (vdl2_freq_idx + 1) % 5;
 }
 
 void vdl2_on_acars(const char *txt, int len, uint32_t src_icao, uint32_t dst_icao)
@@ -837,7 +836,7 @@ void acars_ui_open(lv_obj_t *parent)
     mk_small_btn(parent,   8, 138, 102, 25, "131.525 AM", on_ac_tune1);
     mk_small_btn(parent, 114, 138, 102, 25, "131.725 AM", on_ac_tune2);
     mk_small_btn(parent, 220, 138, 126, 25, "RNG 50/150/300", on_ac_rng);
-    mk_small_btn(parent, 350, 138, 122, 25, "VDL2 136.975", on_ac_vdl2);
+    mk_small_btn(parent, 350, 138, 122, 25, "VDL2 FREQ", on_ac_vdl2);
 
     /* Aircraft message history overlay */
     ac_hist_panel = ui_box(parent, 12, 20, 456, 140);
@@ -870,7 +869,8 @@ void acars_ui_update(void)
     if (vdl2_is_on()) {
         vdl2_poll();
         struct vdl2_stats vs; vdl2_get_stats(&vs);
-        lv_snprintf(h, sizeof h, "VDL2 136.975 | SYN:%lu AVLC:%lu MSG:%lu | AC:%d",
+        lv_snprintf(h, sizeof h, "VDL2 %lu.%03lu | SYN:%lu AVLC:%lu MSG:%lu | AC:%d",
+                    (unsigned long)(radio.hz / 1000000), (unsigned long)(radio.hz % 1000000 / 1000),
                     (unsigned long)vs.syncs, (unsigned long)vs.avlc_ok,
                     (unsigned long)vs.acars_ok, ac_count);
     } else {
