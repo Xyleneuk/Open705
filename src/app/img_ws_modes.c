@@ -527,7 +527,8 @@ static lv_obj_t *f8_f1[FT8_ROWS], *f8_f2[FT8_ROWS], *f8_f3[FT8_ROWS], *f8_fv[FT8
 static volatile int f8_open;
 static int f8_submode;                  /* 0:FT8, 1:FT4, 2:JS8Call */
 static int f8_tx_slot;                  /* 0: Slot A (Even 00/30), 1: Slot B (Odd 15/45) */
-static int f8_auto_qso, f8_last_slot = -1, f8_rx_slot = -1;
+static int f8_auto_qso, f8_arm_once, f8_last_slot = -1, f8_rx_slot = -1;
+static char f8_last_grid[8];
 static struct ft8_rx_row f8_rows[FT8_ROWS];
 static volatile int f8_row_n;
 static char f8_target[12];
@@ -649,7 +650,12 @@ static void f8_build_and_tx(void)
     struct settings s; settings_get(&s);
     const char *call = s.my_call[0] ? s.my_call : "N0CALL";
     char grid[8]; gps_grid(grid);
-    if (!grid[0]) strcpy(grid, "AA00");
+    if (grid[0] && memcmp(grid, "AA00", 4) != 0)
+        m_strcopy(f8_last_grid, grid, sizeof f8_last_grid);
+    else if (f8_last_grid[0])
+        m_strcopy(grid, f8_last_grid, sizeof grid);
+    else
+        strcpy(grid, "JJ00");
     grid[4] = 0;
 
     char msg[32];
@@ -749,8 +755,11 @@ static void on_f8_40m(lv_event_t *e)  { (void)e; f8_tune_band(0); }
 static void on_f8_tx(lv_event_t *e)
 {
     (void)e;
-    if (radio_dig_tx_busy()) { radio_dig_tx_abort(); f8_auto_qso = 0; menu_ui_note("TX Stopped"); }
-    else { f8_build_and_tx(); menu_ui_note("TX Started!"); }
+    if (radio_dig_tx_busy() || f8_arm_once) {
+        radio_dig_tx_abort(); f8_auto_qso = 0; f8_arm_once = 0; menu_ui_note("TX Stopped");
+    } else {
+        f8_arm_once = 1; menu_ui_note("TX Armed (Next Slot)");
+    }
 }
 static void on_f8_auto(lv_event_t *e)
 {
@@ -837,9 +846,10 @@ void ft8_ui_update(void)
         ft8_engine_trigger_decode();
     }
 
-    if (f8_auto_qso && gps.time_ok && slot != f8_last_slot &&
-        (slot & 1) == f8_tx_slot && !radio_dig_tx_busy()) {
+    if ((f8_auto_qso || f8_arm_once) && gps.time_ok && slot != f8_last_slot &&
+        ((slot & 1) == f8_tx_slot || f8_arm_once) && !radio_dig_tx_busy()) {
         f8_last_slot = slot;
+        f8_arm_once = 0;
         f8_build_and_tx();
     }
 
