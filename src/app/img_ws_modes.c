@@ -54,10 +54,10 @@ static lv_obj_t *ss_canvas, *ss_tx_canvas, *ss_info, *ss_tx_lbl;
 static volatile int ss_open;
 static int ss_mode;                     /* 0:Robot36, 1:MartinM1, 2:MartinM2, 3:ScottieS1, 4:ScottieS2, 5:PD120 */
 static int ss_armed = 1, ss_rx_active, ss_ldr_cnt;
-static int ss_x, ss_y, ss_sync_cnt, ss_dirty;
-static float ss_ph, ss_i, ss_q, ss_pi, ss_pq, ss_freq, ss_px_acc, ss_pwr;
+static int ss_x, ss_y, ss_sync_cnt, ss_sync_lock, ss_dirty;
+static float ss_ph, ss_i1, ss_q1, ss_i, ss_q, ss_pi, ss_pq, ss_freq, ss_px_acc, ss_pwr;
 static int ss_px_n;
-static uint32_t sstv_tx_tones[640];
+static uint32_t sstv_tx_tones[2200];
 static int tx_card_idx;                 /* shared scrollable picture index for SSTV & SSDV */
 
 static const char *const sstv_names[6] = {
@@ -113,35 +113,47 @@ static void sstv_sample(int16_t s)
     float x = (float)s * (1.0f / 32768.0f);
     ss_ph += 2.0f * PI_F * 1900.0f / FS_AUD;
     if (ss_ph > 2.0f * PI_F) ss_ph -= 2.0f * PI_F;
-    float i = 0.70f * ss_i + 0.30f * x * cosf(ss_ph);
-    float q = 0.70f * ss_q + 0.30f * x * sinf(ss_ph);
+    /* 2-pole I/Q LPF at 1900 Hz kills the 3800 Hz double-frequency image by >36 dB */
+    ss_i1 = 0.82f * ss_i1 + 0.18f * x * cosf(ss_ph);
+    ss_q1 = 0.82f * ss_q1 - 0.18f * x * sinf(ss_ph);
+    float i = 0.82f * ss_i + 0.18f * ss_i1;
+    float q = 0.82f * ss_q + 0.18f * ss_q1;
     float dph = atan2f(q * ss_pi - i * ss_pq, i * ss_pi + q * ss_pq);
     ss_pi = ss_i = i; ss_pq = ss_q = q;
-    ss_freq = 0.80f * ss_freq + 0.20f * (1900.0f + dph * (FS_AUD / (2.0f * PI_F)));
+    float f = 1900.0f + dph * (FS_AUD / (2.0f * PI_F));
+    if (f < 900.0f) f = 900.0f;
+    if (f > 2600.0f) f = 2600.0f;
+    ss_freq = 0.80f * ss_freq + 0.20f * f;
     ss_pwr = 0.98f * ss_pwr + 0.02f * (i * i + q * q);
 
-    /* Wait for 1900 Hz VIS leader tone (>= 80 ms) before starting SSTV RX! */
+    /* Wait for 1900 Hz VIS leader tone (>= 50 ms) before starting SSTV RX! */
     if (ss_armed && !ss_rx_active) {
-        if (ss_pwr > 0.0008f && ss_freq > 1840.0f && ss_freq < 1960.0f) {
-            if (++ss_ldr_cnt >= 1280) { /* 80 ms @ 16 kHz = valid SSTV leader tone */
+        if (ss_pwr > 0.00001f && ss_freq > 1780.0f && ss_freq < 2020.0f) {
+            if (++ss_ldr_cnt >= 800) { /* 50 ms @ 16 kHz = valid SSTV leader tone */
                 ss_rx_active = 1;
                 ss_x = ss_y = 0;
+                ss_sync_cnt = 0;
+                ss_sync_lock = 1;
                 ss_ldr_cnt = 0;
             }
-        } else {
-            ss_ldr_cnt = 0;
+        } else if (ss_ldr_cnt > 0) {
+            ss_ldr_cnt--;
         }
         return;
     }
 
-    if (ss_freq > 1080.0f && ss_freq < 1320.0f) {
-        if (++ss_sync_cnt == 60) {
+    if (ss_freq > 1060.0f && ss_freq < 1340.0f) {
+        if (++ss_sync_cnt == 55 && !ss_sync_lock) {
+            ss_sync_lock = 1;
             ss_x = 0;
+            ss_px_acc = 0.0f; ss_px_n = 0;
             if (++ss_y >= SSTV_H) { ss_y = 0; if (ss_armed) ss_rx_active = 0; }
             ss_dirty = 1;
         }
+        return;
     } else {
         ss_sync_cnt = 0;
+        if (ss_freq > 1420.0f) ss_sync_lock = 0;
     }
 
     int spp = (ss_mode == 0) ? 9 : (ss_mode == 2 || ss_mode == 4) ? 10 : 15;
@@ -154,8 +166,7 @@ static void sstv_sample(int16_t s)
         if (ss_x < SSTV_W && ss_y < SSTV_H)
             sstv_fb[ss_y * SSTV_W + ss_x] = mk565((uint8_t)lum, (uint8_t)lum, (uint8_t)lum);
         if (++ss_x >= SSTV_W) {
-            ss_x = 0;
-            if (++ss_y >= SSTV_H) ss_y = 0;
+            ss_x = SSTV_W - 1;          /* Hold edge until next 1200 Hz horizontal sync */
             ss_dirty = 1;
         }
     }
@@ -186,28 +197,39 @@ static void on_ss_tx_card(lv_event_t *e)
     (void)e;
     if (radio_dig_tx_busy()) { radio_dig_tx_abort(); menu_ui_note("SSTV TX stopped"); return; }
     int n = 0;
+    /* 300ms 1900Hz leader + 10ms 1200Hz break + 300ms 1900Hz leader + VIS (Robot 36 = 0x08) */
     for (int i = 0; i < 30; i++) sstv_tx_tones[n++] = 1900000u;
     sstv_tx_tones[n++] = 1200000u;
     for (int i = 0; i < 30; i++) sstv_tx_tones[n++] = 1900000u;
     for (int i = 0; i < 3; i++) sstv_tx_tones[n++] = 1200000u;
-    uint8_t vis = 0xAC;                 /* Martin M1 VIS */
+    uint8_t vis = 0x08;                 /* Robot 36 VIS */
     for (int b = 0; b < 8; b++) {
         uint32_t tf = ((vis >> b) & 1) ? 1100000u : 1300000u;
         for (int i = 0; i < 3; i++) sstv_tx_tones[n++] = tf;
     }
     for (int i = 0; i < 3; i++) sstv_tx_tones[n++] = 1200000u;
+    /* 108 full lines x (10ms 1200Hz sync + 80ms 8-bar test pattern = 90ms/line -> ~9.7s total) */
     static const uint32_t bars[8] = {
-        2300000u, 2200000u, 2050000u, 1950000u, 1850000u, 1750000u, 1650000u, 1500000u
+        2300000u, 2180000u, 2060000u, 1940000u, 1820000u, 1700000u, 1580000u, 1500000u
     };
-    for (int line = 0; line < 32 && n + 17 < 640; line++) {
-        sstv_tx_tones[n++] = 1200000u;
+    for (int line = 0; line < 108 && n + 9 < 2200; line++) {
+        sstv_tx_tones[n++] = 1200000u;  /* 10ms horizontal sync pulse */
         for (int b = 0; b < 8; b++) {
-            sstv_tx_tones[n++] = bars[(b + (line / 8)) & 7];
-            sstv_tx_tones[n++] = bars[(b + (line / 8)) & 7];
+            if (line < 64) {
+                /* Top 60%: Crisp 8-step SMPTE grayscale bars */
+                sstv_tx_tones[n++] = bars[b];
+            } else if (line < 86) {
+                /* Middle band: Alternating high-contrast checkerboard */
+                int blk = ((b + (line / 11)) & 1);
+                sstv_tx_tones[n++] = blk ? 2300000u : 1520000u;
+            } else {
+                /* Bottom band: Reverse gradient bars */
+                sstv_tx_tones[n++] = bars[7 - b];
+            }
         }
     }
     radio_dig_tx_start(sstv_tx_tones, n, 10000u, 0x3800);
-    menu_ui_note("TX SSTV Test Card!");
+    menu_ui_note("TX SSTV Test Card (10s)!");
 }
 
 void sstv_ui_open(lv_obj_t *parent)
