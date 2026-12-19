@@ -2280,13 +2280,14 @@ void radio_poll(void)
     if (dig_tx.req && !dig_tx.active && !radio_tx.on && radio.rx) {
         dig_tx.req = 0;
         dig_tx.active = 1;
-        dig_tx.idx = 0;
+        dig_tx.idx = 1;                 /* tones[0] starts right now */
         cmd(0x70000000u | (dig_tx.tones[0] & 0xFFFFFFu));
         cmd(0x7E010000u | (uint32_t)dig_tx.level);
         tx_on();
         radio_tx.on = 1;
         radio_tx.ms_on = 0;
-        dig_tx.next_tick = ticks();
+        uint32_t step0 = (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
+        dig_tx.next_tick = ticks() + (step0 ? step0 : 1u);
         if (dig_tx.sym_us < 4000u) {
             /* Fast FSK/AFSK (e.g. 1200/300 baud APRS): tight microsecond pacing */
             uint32_t step = (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
@@ -2306,7 +2307,7 @@ void radio_poll(void)
         return;
     }
     if (dig_tx.active) {
-        if (dig_tx.abort || dig_tx.idx >= dig_tx.n_tones) {
+        if (dig_tx.abort) {
             cmd(0x7E000000u);
             tx_off();
             radio_tx.on = 0;
@@ -2315,6 +2316,13 @@ void radio_poll(void)
         }
         uint32_t now_t = ticks();
         if ((int32_t)(now_t - dig_tx.next_tick) >= 0) {
+            if (dig_tx.idx >= dig_tx.n_tones) {
+                cmd(0x7E000000u);
+                tx_off();
+                radio_tx.on = 0;
+                dig_tx.active = 0;
+                return;
+            }
             uint32_t tone = dig_tx.tones[dig_tx.idx];
             if (tone == 0u) {
                 cmd(0x7E010000u);       /* Key-up silence (CW inter-element / word gap) */
@@ -2323,7 +2331,8 @@ void radio_poll(void)
                 cmd(0x7E010000u | (uint32_t)dig_tx.level);
             }
             dig_tx.idx++;
-            dig_tx.next_tick = now_t + (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
+            uint32_t step = (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
+            dig_tx.next_tick += (step ? step : 1u); /* zero cumulative drift! */
         }
         return;
     }
