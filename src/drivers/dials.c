@@ -80,7 +80,7 @@ int dials_take(enum dial d)
 
     if (d == DIAL_MAIN) {
         now = MTU2_TCNT_1;
-        delta = -(int16_t)(now - taken[d]);
+        delta = (int16_t)(now - taken[d]);
     } else {
         now = counts[d];
         delta = now - taken[d];

@@ -178,14 +178,15 @@ struct acars_ac {
     int interesting;                    /* 1 = RWY/QNH/ATIS/STAND/GATE/FOB/CPDLC/Wx/Pos */
     uint32_t pos_tick;                  /* FreeRTOS tick when position was last heard */
     uint32_t seen;
-    char hist[ACARS_HIST_N][52];
+    char hist[ACARS_HIST_N][180];       /* full multi-line wrapped message history */
     int hist_n;
 };
 
 static uint16_t radar_buf[RADAR_W * RADAR_H];
 static lv_obj_t *ac_canvas, *ac_hdr, *ac_rng_lbl;
 static lv_obj_t *ac_row_box[ACARS_VIS_ROWS], *ac_row_lbl[ACARS_VIS_ROWS];
-static lv_obj_t *ac_logo_box[ACARS_VIS_ROWS], *ac_logo_lbl[ACARS_VIS_ROWS];
+static lv_obj_t *ac_flag_s1[ACARS_VIS_ROWS], *ac_flag_s2[ACARS_VIS_ROWS], *ac_flag_s3[ACARS_VIS_ROWS];
+static lv_obj_t *ac_flag_v[ACARS_VIS_ROWS];
 static lv_obj_t *ac_hist_panel, *ac_hist_title, *ac_hist_body;
 static volatile int ac_open;
 static int ac_range_km = 50;            /* default 50 km Heathrow local radar */
@@ -555,7 +556,7 @@ static void acars_human_summary(const char *buf, int len, char *out, int out_sz)
     }
 
     if (pay[0])
-        lv_snprintf(out, out_sz, "%s%s: %.24s", desc, extra, pay);
+        lv_snprintf(out, out_sz, "%s%s: %.130s", desc, extra, pay);
     else
         lv_snprintf(out, out_sz, "%s", desc);
 }
@@ -663,7 +664,7 @@ static void acars_handle_frame(const char *buf, int len)
     } else {
         ac_list[slot].hist_n++;
     }
-    char hsum[42];
+    char hsum[168];
     acars_human_summary(buf, len, hsum, sizeof hsum);
     if (is_interesting_msg(hsum, lat < 900.0f))
         ac_list[slot].interesting = 1;
@@ -774,6 +775,23 @@ static void radar_redraw(void)
     radar_circle(cx, cy, max_r / 3, ring);
     radar_circle(cx, cy, (max_r * 2) / 3, ring);
     radar_circle(cx, cy, max_r, ring);
+
+    /* Rotating radar sweep arm + 3-step fading phosphor trail */
+    static int sweep_deg = 0;
+    sweep_deg = (sweep_deg + 8) % 360;
+    static const uint16_t trail_c[4] = {
+        /* brightest leading arm -> dim trailing rays */
+        0x37EA, 0x1D86, 0x0B43, 0x05A1
+    };
+    for (int t = 3; t >= 0; t--) {
+        int deg = (sweep_deg - t * 6 + 360) % 360;
+        float rad = (float)deg * (PI_F / 180.0f);
+        float sx = sinf(rad), sy = -cosf(rad);
+        uint16_t col = trail_c[t];
+        for (int r = 3; r <= max_r; r++)
+            radar_px(cx + (int)(sx * (float)r), cy + (int)(sy * (float)r), col);
+    }
+
     for (int dy = -2; dy <= 2; dy++)
         for (int dx = -2; dx <= 2; dx++)
             radar_px(cx + dx, cy + dy, self_c);
@@ -874,8 +892,9 @@ static void on_ac_row(lv_event_t *e)
     else
         lv_snprintf(title, sizeof title, "%s (%s) - %d msgs", a->reg, a->airline, a->hist_n);
     lv_label_set_text(ac_hist_title, title);
-    char body[ACARS_HIST_N * 56]; body[0] = 0;
-    for (int i = 0; i < a->hist_n; i++) {
+    static char body[ACARS_HIST_N * 184];
+    body[0] = 0;
+    for (int i = a->hist_n - 1; i >= 0; i--) {
         m_strcat(body, a->hist[i], sizeof body);
         m_strcat(body, "\n", sizeof body);
     }
@@ -906,7 +925,7 @@ void acars_ui_open(lv_obj_t *parent)
     ac_rng_lbl = ui_text(parent, &ui_font_semi_12, UI_CYAN, "150km");
     lv_obj_set_pos(ac_rng_lbl, 11, 36);
 
-    /* Right side: 5 compact clickable aircraft rows with Airline Brand Logo Badge + scroll */
+    /* Right side: 5 compact clickable aircraft rows with Country Flags + scroll */
     ac_scroll = 0;
     for (int r = 0; r < ACARS_VIS_ROWS; r++) {
         ac_row_box[r] = ui_box(parent, 130, 34 + r * 20, 320, 19);
@@ -914,17 +933,23 @@ void acars_ui_open(lv_obj_t *parent)
         lv_obj_add_flag(ac_row_box[r], LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(ac_row_box[r], on_ac_row, LV_EVENT_CLICKED, (void *)(intptr_t)r);
 
-        ac_logo_box[r] = ui_box(ac_row_box[r], 3, 2, 26, 15);
-        lv_obj_set_style_radius(ac_logo_box[r], 3, 0);
-        lv_obj_set_style_bg_opa(ac_logo_box[r], LV_OPA_TRANSP, 0);
-        lv_obj_remove_flag(ac_logo_box[r], LV_OBJ_FLAG_CLICKABLE);
-        ac_logo_lbl[r] = ui_text(ac_logo_box[r], &ui_font_semi_12, UI_FG, "");
-        lv_obj_center(ac_logo_lbl[r]);
+        ac_flag_s1[r] = ui_box(ac_row_box[r], 4,  2, 18, 5);
+        ac_flag_s2[r] = ui_box(ac_row_box[r], 4,  7, 18, 5);
+        ac_flag_s3[r] = ui_box(ac_row_box[r], 4, 12, 18, 5);
+        ac_flag_v[r]  = ui_box(ac_row_box[r], 11, 2,  4, 15);
+        lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_TRANSP, 0);
+        lv_obj_set_style_bg_opa(ac_flag_v[r],  LV_OPA_TRANSP, 0);
+        lv_obj_remove_flag(ac_flag_s1[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(ac_flag_s2[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(ac_flag_s3[r], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(ac_flag_v[r],  LV_OBJ_FLAG_CLICKABLE);
 
         ac_row_lbl[r] = ui_text(ac_row_box[r], &ui_font_semi_12, UI_FG,
                                 r == 0 ? "Listening ACARS / VDL2 (tap plane for msgs)" : "");
-        lv_obj_set_pos(ac_row_lbl[r], 33, 2);
-        lv_obj_set_width(ac_row_lbl[r], 284);
+        lv_obj_set_pos(ac_row_lbl[r], 26, 2);
+        lv_obj_set_width(ac_row_lbl[r], 290);
         lv_label_set_long_mode(ac_row_lbl[r], LV_LABEL_LONG_CLIP);
     }
     mk_small_btn(parent, 453, 34, 21, 48, "^", on_ac_up);
@@ -942,9 +967,10 @@ void acars_ui_open(lv_obj_t *parent)
     ac_hist_title = ui_text(ac_hist_panel, &ui_font_bold_16, UI_AMBER, "");
     lv_obj_set_pos(ac_hist_title, 10, 6);
     ac_hist_body = ui_text(ac_hist_panel, &ui_font_semi_12, UI_FG, "");
-    lv_obj_set_pos(ac_hist_body, 10, 28);
+    lv_obj_set_pos(ac_hist_body, 10, 26);
     lv_obj_set_width(ac_hist_body, 436);
-    mk_small_btn(ac_hist_panel, 366, 108, 80, 24, "BACK", on_ac_hist_close);
+    lv_label_set_long_mode(ac_hist_body, LV_LABEL_LONG_WRAP);
+    mk_small_btn(ac_hist_panel, 366, 112, 80, 22, "BACK", on_ac_hist_close);
 }
 
 void acars_ui_close(void)
@@ -953,7 +979,7 @@ void acars_ui_close(void)
     vdl2_stop();
     ac_canvas = ac_hdr = ac_rng_lbl = ac_hist_panel = ac_hist_title = ac_hist_body = NULL;
     for (int r = 0; r < ACARS_VIS_ROWS; r++)
-        ac_row_box[r] = ac_row_lbl[r] = ac_logo_box[r] = ac_logo_lbl[r] = NULL;
+        ac_row_box[r] = ac_row_lbl[r] = ac_flag_s1[r] = ac_flag_s2[r] = ac_flag_s3[r] = ac_flag_v[r] = NULL;
 }
 
 void acars_ui_update(void)
@@ -986,12 +1012,39 @@ void acars_ui_update(void)
         int idx = ac_count - 1 - (ac_scroll + r);
         if (idx >= 0 && idx < ac_count) {
             const struct acars_ac *a = &ac_list[idx];
-            char code[4]; uint32_t lbg = 0x2A3B52, lfg = 0xFFFFFF;
-            lookup_logo(a, code, &lbg, &lfg);
-            lv_obj_set_style_bg_opa(ac_logo_box[r], LV_OPA_COVER, 0);
-            lv_obj_set_style_bg_color(ac_logo_box[r], ui_c(lbg), 0);
-            lv_obj_set_style_text_color(ac_logo_lbl[r], ui_c(lfg), 0);
-            lv_label_set_text(ac_logo_lbl[r], code);
+            int is_gnd = (strlen(a->reg) >= 4 && !memcmp(a->reg + strlen(a->reg) - 4, "-GND", 4));
+            lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_COVER, 0);
+            if (is_gnd) {
+                lv_obj_set_pos(ac_flag_s1[r], 4, 2);   lv_obj_set_size(ac_flag_s1[r], 18, 4);
+                lv_obj_set_pos(ac_flag_s2[r], 6, 6);   lv_obj_set_size(ac_flag_s2[r], 14, 3);
+                lv_obj_set_pos(ac_flag_s3[r], 4, 14);  lv_obj_set_size(ac_flag_s3[r], 18, 3);
+                lv_obj_set_pos(ac_flag_v[r], 10, 9);   lv_obj_set_size(ac_flag_v[r],  6, 5);
+                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0x40CEEC), 0);
+                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(0xFFB840), 0);
+                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0x60DC8C), 0);
+                lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xDCE8F4), 0);
+                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_COVER, 0);
+            } else if (!strcmp(a->cc, "UK")) {
+                lv_obj_set_pos(ac_flag_s1[r], 4,  2);  lv_obj_set_size(ac_flag_s1[r], 18, 5);
+                lv_obj_set_pos(ac_flag_s2[r], 4,  7);  lv_obj_set_size(ac_flag_s2[r], 18, 5);
+                lv_obj_set_pos(ac_flag_s3[r], 4, 12);  lv_obj_set_size(ac_flag_s3[r], 18, 5);
+                lv_obj_set_pos(ac_flag_v[r], 11,  2);  lv_obj_set_size(ac_flag_v[r],  4, 15);
+                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(0xFFFFFF), 0);
+                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(0xCE1124), 0);
+                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(0xFFFFFF), 0);
+                lv_obj_set_style_bg_color(ac_flag_v[r],  ui_c(0xCE1124), 0);
+                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_COVER, 0);
+            } else {
+                lv_obj_set_pos(ac_flag_s1[r], 4,  2);  lv_obj_set_size(ac_flag_s1[r], 18, 5);
+                lv_obj_set_pos(ac_flag_s2[r], 4,  7);  lv_obj_set_size(ac_flag_s2[r], 18, 5);
+                lv_obj_set_pos(ac_flag_s3[r], 4, 12);  lv_obj_set_size(ac_flag_s3[r], 18, 5);
+                lv_obj_set_style_bg_color(ac_flag_s1[r], ui_c(a->fc1), 0);
+                lv_obj_set_style_bg_color(ac_flag_s2[r], ui_c(a->fc2), 0);
+                lv_obj_set_style_bg_color(ac_flag_s3[r], ui_c(a->fc3), 0);
+                lv_obj_set_style_bg_opa(ac_flag_v[r], LV_OPA_TRANSP, 0);
+            }
 
             /* Highlight interesting messages (RWY/QNH/ATIS/STAND/FOB/Dispatch/Pos) with gold border! */
             lv_obj_set_style_border_color(ac_row_box[r], ui_c(a->interesting ? 0xFFB840 : UI_EDGE), 0);
@@ -1010,15 +1063,17 @@ void acars_ui_update(void)
                 else
                     lv_snprintf(txt, sizeof txt, "%s%s %dkm %.22s", star, a->reg, (int)dk, last_m);
             } else if (flt_f[0]) {
-                lv_snprintf(txt, sizeof txt, "%s%s %s | %.20s", star, flt_f, a->reg, last_m);
+                lv_snprintf(txt, sizeof txt, "%s%s %s | %.22s", star, flt_f, a->reg, last_m);
             } else {
-                lv_snprintf(txt, sizeof txt, "%s%s | %.26s", star, a->reg, last_m);
+                lv_snprintf(txt, sizeof txt, "%s%s | %.28s", star, a->reg, last_m);
             }
             lv_obj_set_style_text_color(ac_row_lbl[r], ui_c(a->interesting ? 0xFFE699 : UI_FG), 0);
             lv_label_set_text(ac_row_lbl[r], txt);
         } else {
-            lv_obj_set_style_bg_opa(ac_logo_box[r], LV_OPA_TRANSP, 0);
-            lv_label_set_text(ac_logo_lbl[r], "");
+            lv_obj_set_style_bg_opa(ac_flag_s1[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(ac_flag_s2[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(ac_flag_s3[r], LV_OPA_TRANSP, 0);
+            lv_obj_set_style_bg_opa(ac_flag_v[r],  LV_OPA_TRANSP, 0);
             lv_obj_set_style_border_color(ac_row_box[r], ui_c(UI_EDGE), 0);
             if (ac_count > 0) lv_label_set_text(ac_row_lbl[r], "");
         }
