@@ -83,6 +83,7 @@ static const uint16_t dmr_tgs[] = { 9, 91, 235, 2350, 2351, 2352, 23520, 9990 };
 #define VIS_ROWS 4
 
 static struct mem_bank bank __attribute__((aligned(4)));
+static uint8_t mem_io_buf[8192] __attribute__((aligned(4))); /* 512B sector-padded for fat_load */
 static volatile int bank_init, bank_dirty;
 static lv_obj_t *row_box[VIS_ROWS], *row_name[VIS_ROWS], *row_info[VIS_ROWS], *page_lbl;
 static lv_obj_t *ed_panel, *ed_info;
@@ -117,10 +118,12 @@ void mem_file_load(void)
 {
     uint32_t cl, sz;
     if (ic705_dir && !fat_find_in(ic705_dir, "MEMS.BIN", 0, &cl, &sz) &&
-        sz == sizeof bank && !fat_load(cl, sz, (uint8_t *)&bank, sizeof bank) &&
-        bank.magic == MEM_MAGIC && bank.count > 0 && bank.count <= MEM_MAX) {
-        bank_init = 1;
-        return;
+        sz == sizeof bank && !fat_load(cl, sz, mem_io_buf, sizeof mem_io_buf)) {
+        memcpy(&bank, mem_io_buf, sizeof bank);
+        if (bank.magic == MEM_MAGIC && bank.count > 0 && bank.count <= MEM_MAX) {
+            bank_init = 1;
+            return;
+        }
     }
     seed_defaults();
 }
