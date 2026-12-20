@@ -1430,42 +1430,74 @@ void nbtv_sample_in(int16_t s)
     }
 }
 
-/* Streaming Colour NBTV TX (250 us symbols) */
+/* Streaming Colour NBTV TX (250 us symbols)
+ * Card 0: Static SMPTE Colour Bars
+ * Card 1: Chertsey Radio Club Animated Radar Sweep + Pulsing Beacon + Scrolling Banner */
 static int nb_tx_is_wfm;
+
+static int nb_anim_rgb(int cyc, int x, int y, int plane)
+{
+    if ((tx_card_idx & 1) == 0) {
+        int sy = (y * TXP_H) / NBTV_H;
+        int sx = (x * TXP_W) / NBTV_W;
+        if (sx >= TXP_W) sx = TXP_W - 1;
+        uint16_t c = sstv_tx_prev[sy * TXP_W + sx];
+        return (plane == 0) ? (((c >> 11) & 0x1F) * 255 / 31)
+             : (plane == 1) ? (((c >> 5) & 0x3F) * 255 / 63)
+                            : ((c & 0x1F) * 255 / 31);
+    }
+    /* Chertsey Animated Radar (48x32): fast integer LUT, zero floats! */
+    static const int8_t dir[16][2] = {
+        {16,0},{15,6},{11,11},{6,15},{0,16},{-6,15},{-11,11},{-15,6},
+        {-16,0},{-15,-6},{-11,-11},{-6,-15},{0,-16},{6,-15},{11,-11},{15,-6}
+    };
+    int r = 8, g = 22, b = 48;          /* Deep Chertsey Blue */
+    int cx = 24, cy = 12;
+    int dx = x - cx, dy = y - cy;
+    int d2 = dx * dx + dy * dy;
+    int ring = 50 + ((cyc & 3) * 14);   /* Pulsing gold radar ring */
+    if (d2 >= ring - 14 && d2 <= ring + 14) { r = 255; g = 190; b = 40; }
+    if (d2 <= 6) { r = 64; g = 240; b = 140; } /* Centre beacon */
+    /* Rotating green radar sweep beam */
+    int a = cyc & 15;
+    int dot = dx * dir[a][0] + dy * dir[a][1];
+    int cross = dx * dir[a][1] - dy * dir[a][0];
+    if (dot >= 0 && d2 <= 144 && cross >= -16 && cross <= 16) {
+        r = 32; g = 255; b = 120;
+    }
+    /* Bottom scrolling CRC/IO91 chevrons (y >= 24) */
+    if (y == 23) { r = 64; g = 206; b = 236; }
+    else if (y >= 24) {
+        int bar = ((x + cyc * 3) / 6) & 1;
+        if (bar) { r = 255; g = 180; b = 30; }
+        else     { r = 16;  g = 40;  b = 28; }
+    }
+    return (plane == 0) ? r : (plane == 1) ? g : b;
+}
+
 static uint32_t nb_tx_gen(int i)
 {
     if (!nb_tx_is_wfm) {
         /* SSB Colour: 18 frames (6 RGB cycles), 1824 syms/frame (32 sync + 32*56) */
         int f = i / 1824, j = i % 1824;
-        int plane = f % 3;
+        int plane = f % 3, cyc = f / 3;
         if (j < 20) return 1100000u;    /* 5 ms Frame Sync */
         if (j < 32) return (plane == 0) ? 1600000u : (plane == 1) ? 1900000u : 2200000u;
         int k = j - 32;
         int line = k / 56, s = k % 56;
         if (s < 8) return 1200000u;     /* 2 ms H-Sync */
-        int sy = (line * TXP_H) / NBTV_H;
-        int sx = ((s - 8) * TXP_W) / NBTV_W;
-        if (sx >= TXP_W) sx = TXP_W - 1;
-        uint16_t c = sstv_tx_prev[sy * TXP_W + sx];
-        int val = (plane == 0) ? (((c >> 11) & 0x1F) * 255 / 31)
-                : (plane == 1) ? (((c >> 5) & 0x3F) * 255 / 63)
-                               : ((c & 0x1F) * 255 / 31);
+        int val = nb_anim_rgb(cyc, s - 8, line, plane);
         return 1500000u + (uint32_t)val * 800000u / 255u;
     } else {
-        /* WFM 12.5 fps Colour: 60 frames, 326 syms/frame (6 V-sync + 32*10) */
+        /* WFM 12.5 fps Colour: 60 frames (20 RGB cycles), 326 syms/frame (6 V-sync + 32*10) */
         int f = i / 326, j = i % 326;
-        int plane = f % 3;
+        int plane = f % 3, cyc = f / 3;
         if (j < 6) return 1100000u;     /* 1.5 ms Frame Sync */
         int k = j - 6;
         int line = k / 10, s = k % 10;
         if (s == 0) return 1200000u;    /* 250 us H-Sync */
-        int sy = (line * TXP_H) / NBTV_H;
-        int sx = ((s - 1) * TXP_W) / 9;
-        if (sx >= TXP_W) sx = TXP_W - 1;
-        uint16_t c = sstv_tx_prev[sy * TXP_W + sx];
-        int val = (plane == 0) ? (((c >> 11) & 0x1F) * 255 / 31)
-                : (plane == 1) ? (((c >> 5) & 0x3F) * 255 / 63)
-                               : ((c & 0x1F) * 255 / 31);
+        int x = ((s - 1) * NBTV_W) / 9;
+        int val = nb_anim_rgb(cyc, x, line, plane);
         return 1500000u + (uint32_t)val * 800000u / 255u;
     }
 }
