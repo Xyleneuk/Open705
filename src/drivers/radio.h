@@ -224,6 +224,9 @@ void radio_ref_trim(int v);
  * tones_mhz[i] = tone frequency in 0.001 Hz (e.g. 1500000 = 1500.000 Hz),
  * sym_us = duration per symbol in microseconds, level = 0x1000..0x6000. */
 int radio_dig_tx_start(const uint32_t *tones_mhz, int n_tones, uint32_t sym_us, uint16_t level);
+/* The same, the tone of symbol i from @gen(i) (mHz) as it goes; sym_us < 4000 */
+typedef uint32_t (*radio_tone_gen_t)(int i);
+int radio_dig_tx_start_gen(radio_tone_gen_t gen, int n_tones, uint32_t sym_us, uint16_t level);
 void radio_dig_tx_abort(void);
 int radio_dig_tx_busy(void);
 

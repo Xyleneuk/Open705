@@ -260,7 +260,7 @@ static void sweep_done(void)
     for (int i = 0; i < SCOPE_BINS; i++) {
         int v = (sum[i] / summed - 80) * 255 / 160;
 
-        lines[back][i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+        lines[back][SCOPE_BINS - 1 - i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
         sum[i] = 0;
     }
     summed = 0;

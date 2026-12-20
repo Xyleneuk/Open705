@@ -1221,7 +1221,7 @@ static void squelch(void)
      * squelch came and went in the middle of an over [HW, the user,
      * 2026-12-12: "sometimes sound, sometimes none"]. */
     if (radio.sql >= 127 && radio.mode < RADIO_DV) {
-        int t = (radio.sql - 127) * 16383 >> 7;
+        int t = ((radio.sql - 127) * 16383 >> 7) + (radio.sql > 127 ? 1200 : 0);
 
         if (!radio.squelch_open)
             t += 364;
@@ -1810,6 +1810,7 @@ volatile int radio_want_ctcss_apply;    /* 1: push 0x71 on next poll */
 /* Phase-continuous digital tone TX sequencer (runs inside radio_poll) */
 static struct {
     const uint32_t *tones;
+    radio_tone_gen_t gen;               /* else tones[]: one tone per call, on the fly */
     int n_tones;
     int idx;
     uint32_t sym_us;
@@ -1820,10 +1821,31 @@ static struct {
     uint32_t next_tick;
 } dig_tx;
 
+static uint32_t dig_tone(int i)
+{
+    return dig_tx.gen ? dig_tx.gen(i) : dig_tx.tones[i];
+}
+
+int radio_dig_tx_start_gen(radio_tone_gen_t gen, int n_tones, uint32_t sym_us, uint16_t level)
+{
+    if (!gen || n_tones <= 0 || sym_us == 0 || sym_us >= 4000u || dig_tx.active || dig_tx.req)
+        return -1;
+    dig_tx.tones = 0;
+    dig_tx.gen = gen;
+    dig_tx.n_tones = n_tones;
+    dig_tx.sym_us = sym_us;
+    dig_tx.level = level ? level : 0x4000;
+    dig_tx.abort = 0;
+    __asm__ volatile("dmb" ::: "memory");
+    dig_tx.req = 1;
+    return 0;
+}
+
 int radio_dig_tx_start(const uint32_t *tones_mhz, int n_tones, uint32_t sym_us, uint16_t level)
 {
     if (!tones_mhz || n_tones <= 0 || sym_us == 0 || dig_tx.active || dig_tx.req)
         return -1;
+    dig_tx.gen = 0;
     dig_tx.tones = tones_mhz;
     dig_tx.n_tones = n_tones;
     dig_tx.sym_us = sym_us;
@@ -2281,7 +2303,7 @@ void radio_poll(void)
         dig_tx.req = 0;
         dig_tx.active = 1;
         dig_tx.idx = 1;                 /* tones[0] starts right now */
-        cmd(0x70000000u | (dig_tx.tones[0] & 0xFFFFFFu));
+        cmd(0x70000000u | (dig_tone(0) & 0xFFFFFFu));
         cmd(0x7E010000u | (uint32_t)dig_tx.level);
         tx_on();
         radio_tx.on = 1;
@@ -2289,15 +2311,22 @@ void radio_poll(void)
         uint32_t step0 = (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
         dig_tx.next_tick = ticks() + (step0 ? step0 : 1u);
         if (dig_tx.sym_us < 4000u) {
-            /* Fast FSK/AFSK (e.g. 1200/300 baud APRS): tight microsecond pacing */
-            uint32_t step = (uint32_t)(((uint64_t)dig_tx.sym_us * TICKS_PER_MS) / 1000u);
-            if (!step) step = 1;
-            uint32_t t = ticks();
-            for (int i = 0; i < dig_tx.n_tones && !dig_tx.abort; i++) {
-                cmd(0x70000000u | (dig_tx.tones[i] & 0xFFFFFFu));
-                t += step;
-                while ((int32_t)(ticks() - t) < 0)
+            /* Fast FSK/AFSK/SSTV: tight pacing on an exact, drift-free timeline
+             * (symbol i due at t0 + i * sym_us). If preempted, late symbols are
+             * skipped so long transmissions (SSTV lines) keep their timing. */
+            uint32_t t0 = ticks();
+            int i = 0;
+            while (i < dig_tx.n_tones && !dig_tx.abort) {
+                cmd(0x70000000u | (dig_tone(i) & 0xFFFFFFu));
+                i++;
+                uint32_t due = t0 + (uint32_t)(((uint64_t)i * dig_tx.sym_us * TICKS_PER_MS) / 1000u);
+                while ((int32_t)(ticks() - due) < 0)
                     ;
+                while (i + 1 < dig_tx.n_tones) {
+                    uint32_t nxt = t0 + (uint32_t)(((uint64_t)(i + 1) * dig_tx.sym_us * TICKS_PER_MS) / 1000u);
+                    if ((int32_t)(ticks() - nxt) < 0) break;
+                    i++;                /* late: drop it, stay on time */
+                }
             }
             cmd(0x7E000000u);
             tx_off();
@@ -2323,7 +2352,7 @@ void radio_poll(void)
                 dig_tx.active = 0;
                 return;
             }
-            uint32_t tone = dig_tx.tones[dig_tx.idx];
+            uint32_t tone = dig_tone(dig_tx.idx);
             if (tone == 0u) {
                 cmd(0x7E010000u);       /* Key-up silence (CW inter-element / word gap) */
             } else {
