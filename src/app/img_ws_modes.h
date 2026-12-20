@@ -31,4 +31,9 @@ void ft8_ui_open(lv_obj_t *parent);
 void ft8_ui_close(void);
 void ft8_ui_update(void);
 
+/* NBTV (Narrowband 32-line Colour TV: SSB + Wide FM) */
+void nbtv_ui_open(lv_obj_t *parent);
+void nbtv_ui_close(void);
+void nbtv_ui_update(void);
+
 #endif
