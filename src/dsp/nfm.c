@@ -80,10 +80,10 @@ static float nfm_frame(const struct rx_frame *f)
     tsql_wide = 0.995f * tsql_wide + 0.005f * (v * v);
     ratio = tsql_env / (tsql_wide + 0.002f);
     if (tsql_open) {
-      if (ratio < 0.040f || tsql_env < 0.0014f)
+      if (ratio < 0.065f || tsql_env < 0.0025f)
         tsql_open = 0;
     } else {
-      if (ratio > 0.085f && tsql_env > 0.0030f)
+      if (ratio > 0.140f && tsql_env > 0.0060f)
         tsql_open = 1;
     }
   }
