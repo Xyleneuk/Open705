@@ -1306,7 +1306,7 @@ static lv_obj_t *nb_canvas, *nb_tx_canvas, *nb_info, *nb_tx_lbl;
 static volatile int nb_open;
 static int nb_mode;                     /* 0: SSB Colour (2.4kHz), 1: WFM Colour (12.5fps) */
 static int nb_band;                     /* 0: 7.074 USB, 1: 144.500 FM, 2: 432.600 WFM */
-static int nb_line, nb_lpos, nb_sync_cnt, nb_rgb, nb_locked, nb_frames, nb_dirty;
+static int nb_line, nb_lpos, nb_sync_cnt, nb_rgb, nb_locked, nb_frames, nb_dirty, nb_demo;
 static float nb_ph, nb_i1, nb_q1, nb_i, nb_q, nb_pi, nb_pq, nb_freq, nb_dc;
 static float nb_pacc[NBTV_W];
 static uint16_t nb_pn[NBTV_W];
@@ -1465,12 +1465,20 @@ static int nb_anim_rgb(int cyc, int x, int y, int plane)
     if (dot >= 0 && d2 <= 144 && cross >= -16 && cross <= 16) {
         r = 32; g = 255; b = 120;
     }
-    /* Bottom scrolling CRC/IO91 chevrons (y >= 24) */
+    /* Bottom scrolling CRC / CHERTSEY banner (y >= 24): 3x5 pixel letters "C R C * I O 9 1 *" */
     if (y == 23) { r = 64; g = 206; b = 236; }
     else if (y >= 24) {
-        int bar = ((x + cyc * 3) / 6) & 1;
-        if (bar) { r = 255; g = 180; b = 30; }
-        else     { r = 16;  g = 40;  b = 28; }
+        static const uint16_t gly[8] = {
+            /* C */ 0x7497, /* R */ 0x75E5, /* C */ 0x7497, /* * */ 0x0520,
+            /* I */ 0x7247, /* O */ 0x7557, /* 9 */ 0x7571, /* 1 */ 0x2647
+        };
+        int sx = (x + cyc * 2) % 48;
+        int ch = sx / 6, cx2 = sx % 6, cy2 = y - 25;
+        r = 14; g = 28; b = 22;
+        if (cy2 >= 0 && cy2 < 5 && cx2 < 3 && ch < 8) {
+            int bit = (4 - cy2) * 3 + (2 - cx2);
+            if ((gly[ch] >> bit) & 1) { r = 255; g = 200; b = 40; }
+        }
     }
     return (plane == 0) ? r : (plane == 1) ? g : b;
 }
@@ -1519,9 +1527,22 @@ static void on_nb_card(lv_event_t *e)
     if (nb_tx_canvas) lv_obj_invalidate(nb_tx_canvas);
     if (nb_tx_lbl) lv_label_set_text(nb_tx_lbl, (tx_card_idx & 1) ? "TX: CHERTSEY" : "TX: MX0MXO");
 }
+static void on_nb_demo(lv_event_t *e)
+{
+    (void)e;
+    nb_demo = !nb_demo;
+    if (nb_demo) {
+        tx_card_idx = 1;
+        sstv_draw_tx_preview();
+        if (nb_tx_canvas) lv_obj_invalidate(nb_tx_canvas);
+        if (nb_tx_lbl) lv_label_set_text(nb_tx_lbl, "TX: CHERTSEY");
+    }
+    menu_ui_note(nb_demo ? "Chertsey NBTV Demo ON" : "NBTV Demo OFF");
+}
 static void on_nb_clr(lv_event_t *e)
 {
     (void)e;
+    nb_demo = 0;
     memset(nbtv_fb, 0, sizeof nbtv_fb);
     memset(nb_plane, 0, sizeof nb_plane);
     nb_line = nb_lpos = nb_locked = nb_frames = 0;
@@ -1545,7 +1566,9 @@ void nbtv_ui_open(lv_obj_t *parent)
     nb_canvas = lv_canvas_create(parent);
     lv_canvas_set_buffer(nb_canvas, nbtv_fb, NBTV_CW, NBTV_CH, LV_COLOR_FORMAT_RGB565);
     lv_obj_set_pos(nb_canvas, 8, 24);
-    lv_obj_t *rl = ui_text(parent, &ui_font_semi_12, UI_CYAN, "NBTV 32L");
+    lv_obj_add_flag(nb_canvas, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(nb_canvas, on_nb_demo, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *rl = ui_text(parent, &ui_font_semi_12, UI_CYAN, "NBTV 32L (TAP:DEMO)");
     lv_obj_set_pos(rl, 12, 25);
 
     nb_tx_canvas = lv_canvas_create(parent);
@@ -1566,18 +1589,34 @@ void nbtv_ui_open(lv_obj_t *parent)
     mk_btn(parent, 370, 136, 102, 26, "TX NBTV",  on_nb_tx);
 }
 
-void nbtv_ui_close(void) { nb_open = 0; nb_canvas = nb_tx_canvas = nb_info = nb_tx_lbl = NULL; }
+void nbtv_ui_close(void) { nb_open = 0; nb_demo = 0; nb_canvas = nb_tx_canvas = nb_info = nb_tx_lbl = NULL; }
 
 void nbtv_ui_update(void)
 {
     if (!nb_open || !nb_info) return;
+    if (nb_demo) {
+        static int demo_cyc;
+        int saved = tx_card_idx;
+        tx_card_idx = 1;
+        for (int y = 0; y < NBTV_H; y++)
+            for (int x = 0; x < NBTV_W; x++) {
+                int idx = y * NBTV_W + x;
+                nb_plane[0][idx] = (uint8_t)nb_anim_rgb(demo_cyc, x, y, 0);
+                nb_plane[1][idx] = (uint8_t)nb_anim_rgb(demo_cyc, x, y, 1);
+                nb_plane[2][idx] = (uint8_t)nb_anim_rgb(demo_cyc, x, y, 2);
+            }
+        tx_card_idx = saved;
+        demo_cyc++;
+        nb_frames++;
+        nb_render_frame();
+    }
     static const char *const rgb_n[3] = { "R", "G", "B" };
     char st[120];
     lv_snprintf(st, sizeof st, "Mode: %s\nSync: %s (L%d %s)\nFrames: %d\nCard: #%d\nState: %s",
                 nb_mode ? "WFM 12.5fps Col" : "SSB 32L Colour",
-                nb_locked ? "LOCKED" : "WAIT SYNC", nb_line, rgb_n[nb_rgb % 3],
+                nb_demo ? "DEMO LIVE" : (nb_locked ? "LOCKED" : "WAIT SYNC"), nb_line, rgb_n[nb_rgb % 3],
                 nb_frames, (tx_card_idx & 1) + 1,
-                radio_dig_tx_busy() ? "TX ON AIR" : "RX Colour RGB");
+                radio_dig_tx_busy() ? "TX ON AIR" : (nb_demo ? "CHERTSEY CRC!" : "RX Colour RGB"));
     lv_label_set_text(nb_info, st);
     if (nb_dirty && nb_canvas) { nb_dirty = 0; lv_obj_invalidate(nb_canvas); }
 }
