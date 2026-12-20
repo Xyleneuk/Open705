@@ -1221,6 +1221,8 @@ void img_ws_audio(int16_t s)
         float x = fabsf((float)s * (1.0f / 32768.0f));
         f8_sig_rms = 0.995f * f8_sig_rms + 0.005f * x;
     }
+    extern void nbtv_sample_in(int16_t s);
+    nbtv_sample_in(s);
 }
 
 /* Web GUI FT8 / FT4 / JS8 live RX rows + interactive TX / Reply / Slot / Auto */
@@ -1288,4 +1290,262 @@ int ft8_web_tx(const char *arg, char *resp, int resp_sz)
     f8_push_row("TX", arg, 0, 1500, 0);
     lv_snprintf(resp, resp_sz, "TX FT8: %.26s", arg);
     return 0;
+}
+
+/* ============================================================================
+ * 4. NBTV (NARROWBAND 32-LINE COLOUR TV): SSB & WIDE FM (Frame-Sequential RGB)
+ * ============================================================================ */
+#define NBTV_W  48
+#define NBTV_H  32
+#define NBTV_CW 144
+#define NBTV_CH  96
+
+static uint16_t nbtv_fb[NBTV_CW * NBTV_CH];
+static uint8_t nb_plane[3][NBTV_W * NBTV_H];
+static lv_obj_t *nb_canvas, *nb_tx_canvas, *nb_info, *nb_tx_lbl;
+static volatile int nb_open;
+static int nb_mode;                     /* 0: SSB Colour (2.4kHz), 1: WFM Colour (12.5fps) */
+static int nb_band;                     /* 0: 7.074 USB, 1: 144.500 FM, 2: 432.600 WFM */
+static int nb_line, nb_lpos, nb_sync_cnt, nb_rgb, nb_locked, nb_frames, nb_dirty;
+static float nb_ph, nb_i1, nb_q1, nb_i, nb_q, nb_pi, nb_pq, nb_freq, nb_dc;
+static float nb_pacc[NBTV_W];
+static uint16_t nb_pn[NBTV_W];
+
+static void nb_render_frame(void)
+{
+    for (int y = 0; y < NBTV_H; y++) {
+        for (int x = 0; x < NBTV_W; x++) {
+            int idx = y * NBTV_W + x;
+            uint16_t c = mk565(nb_plane[0][idx], nb_plane[1][idx], nb_plane[2][idx]);
+            for (int dy = 0; dy < 3; dy++) {
+                uint16_t *row = &nbtv_fb[(y * 3 + dy) * NBTV_CW + x * 3];
+                row[0] = row[1] = row[2] = c;
+            }
+        }
+    }
+    nb_dirty = 1;
+}
+
+static void nb_finish_line(void)
+{
+    if (nb_line >= 0 && nb_line < NBTV_H) {
+        int p = nb_rgb % 3;
+        for (int x = 0; x < NBTV_W; x++) {
+            if (nb_pn[x]) {
+                int v;
+                if (nb_mode == 0) {
+                    v = (int)(((nb_pacc[x] / (float)nb_pn[x]) - 1500.0f) * (255.0f / 800.0f));
+                } else {
+                    v = (int)(((nb_pacc[x] / (float)nb_pn[x]) + 0.25f) * (255.0f / 1.10f));
+                }
+                if (v < 0) v = 0;
+                if (v > 255) v = 255;
+                nb_plane[p][nb_line * NBTV_W + x] = (uint8_t)v;
+            }
+        }
+    }
+    memset(nb_pacc, 0, sizeof nb_pacc);
+    memset(nb_pn, 0, sizeof nb_pn);
+    if (++nb_line >= NBTV_H) {
+        nb_line = 0;
+        nb_rgb = (nb_rgb + 1) % 3;
+        nb_frames++;
+        nb_render_frame();
+    }
+}
+
+void nbtv_sample_in(int16_t s)
+{
+    if (!nb_open) return;
+    float x = (float)s * (1.0f / 32768.0f);
+    if (nb_mode == 0) {
+        /* SSB 300-2700 Hz FM-subcarrier demodulator */
+        nb_ph += 2.0f * PI_F * 1900.0f / FS_AUD;
+        if (nb_ph > 2.0f * PI_F) nb_ph -= 2.0f * PI_F;
+        nb_i1 = 0.82f * nb_i1 + 0.18f * x * cosf(nb_ph);
+        nb_q1 = 0.82f * nb_q1 - 0.18f * x * sinf(nb_ph);
+        float i = 0.82f * nb_i + 0.18f * nb_i1;
+        float q = 0.82f * nb_q + 0.18f * nb_q1;
+        float dph = atan2f(q * nb_pi - i * nb_pq, i * nb_pi + q * nb_pq);
+        nb_pi = nb_i = i; nb_pq = nb_q = q;
+        float f = 1900.0f + dph * (FS_AUD / (2.0f * PI_F));
+        if (f < 900.0f) f = 900.0f;
+        if (f > 2600.0f) f = 2600.0f;
+        nb_freq = 0.70f * nb_freq + 0.30f * f;
+
+        if (nb_freq < 1350.0f) {
+            nb_sync_cnt++;
+            return;
+        }
+        if (nb_sync_cnt >= 60) {        /* >= 3.75 ms: Frame Sync! */
+            nb_locked = 1;
+            nb_line = 0; nb_lpos = 0;
+            nb_rgb = (nb_freq < 1750.0f) ? 0 : (nb_freq < 2050.0f) ? 1 : 2;
+            memset(nb_pacc, 0, sizeof nb_pacc); memset(nb_pn, 0, sizeof nb_pn);
+        } else if (nb_sync_cnt >= 16) { /* >= 1.0 ms: Horizontal Sync */
+            if (nb_locked && nb_lpos > 120) nb_finish_line();
+            nb_locked = 1;
+            nb_lpos = 0;
+        }
+        nb_sync_cnt = 0;
+        if (!nb_locked) return;
+        int p = nb_lpos++;
+        if (p < 192) {
+            int col = (p * NBTV_W) / 192;
+            nb_pacc[col] += nb_freq;
+            nb_pn[col]++;
+        } else if (nb_lpos >= 210) {
+            nb_finish_line();
+            nb_lpos = 0;
+        }
+    } else {
+        /* Wide FM 32-line 12.5 fps (40 samples/line = 2.5 ms/line) */
+        nb_dc = 0.999f * nb_dc + 0.001f * x;
+        float v = x - nb_dc;
+        nb_freq = 1500.0f + (v + 0.5f) * 800.0f;
+        if (v < -0.32f) {
+            nb_sync_cnt++;
+            return;
+        }
+        if (nb_sync_cnt >= 16) {        /* >= 1.0 ms: Frame Sync */
+            nb_locked = 1; nb_line = 0; nb_lpos = 0;
+            nb_rgb = (nb_rgb + 1) % 3;
+            nb_frames++;
+            nb_render_frame();
+        } else if (nb_sync_cnt >= 3) {  /* Horizontal Sync */
+            if (nb_locked && nb_lpos > 24) nb_finish_line();
+            nb_locked = 1; nb_lpos = 0;
+        }
+        nb_sync_cnt = 0;
+        if (!nb_locked) return;
+        int p = nb_lpos++;
+        if (p < 36) {
+            int col = (p * NBTV_W) / 36;
+            nb_pacc[col] += v;
+            nb_pn[col]++;
+        } else if (nb_lpos >= 40) {
+            nb_finish_line();
+            nb_lpos = 0;
+        }
+    }
+}
+
+/* Streaming Colour NBTV TX (250 us symbols) */
+static int nb_tx_is_wfm;
+static uint32_t nb_tx_gen(int i)
+{
+    if (!nb_tx_is_wfm) {
+        /* SSB Colour: 18 frames (6 RGB cycles), 1824 syms/frame (32 sync + 32*56) */
+        int f = i / 1824, j = i % 1824;
+        int plane = f % 3;
+        if (j < 20) return 1100000u;    /* 5 ms Frame Sync */
+        if (j < 32) return (plane == 0) ? 1600000u : (plane == 1) ? 1900000u : 2200000u;
+        int k = j - 32;
+        int line = k / 56, s = k % 56;
+        if (s < 8) return 1200000u;     /* 2 ms H-Sync */
+        int sy = (line * TXP_H) / NBTV_H;
+        int sx = ((s - 8) * TXP_W) / NBTV_W;
+        if (sx >= TXP_W) sx = TXP_W - 1;
+        uint16_t c = sstv_tx_prev[sy * TXP_W + sx];
+        int val = (plane == 0) ? (((c >> 11) & 0x1F) * 255 / 31)
+                : (plane == 1) ? (((c >> 5) & 0x3F) * 255 / 63)
+                               : ((c & 0x1F) * 255 / 31);
+        return 1500000u + (uint32_t)val * 800000u / 255u;
+    } else {
+        /* WFM 12.5 fps Colour: 60 frames, 326 syms/frame (6 V-sync + 32*10) */
+        int f = i / 326, j = i % 326;
+        int plane = f % 3;
+        if (j < 6) return 1100000u;     /* 1.5 ms Frame Sync */
+        int k = j - 6;
+        int line = k / 10, s = k % 10;
+        if (s == 0) return 1200000u;    /* 250 us H-Sync */
+        int sy = (line * TXP_H) / NBTV_H;
+        int sx = ((s - 1) * TXP_W) / 9;
+        if (sx >= TXP_W) sx = TXP_W - 1;
+        uint16_t c = sstv_tx_prev[sy * TXP_W + sx];
+        int val = (plane == 0) ? (((c >> 11) & 0x1F) * 255 / 31)
+                : (plane == 1) ? (((c >> 5) & 0x3F) * 255 / 63)
+                               : ((c & 0x1F) * 255 / 31);
+        return 1500000u + (uint32_t)val * 800000u / 255u;
+    }
+}
+
+static void on_nb_band(lv_event_t *e)
+{
+    (void)e;
+    nb_band = (nb_band + 1) % 3;
+    if (nb_band == 0)      radio_request(7074000u, RADIO_USB);
+    else if (nb_band == 1) radio_request(144500000u, RADIO_FM);
+    else                   radio_request(432600000u, RADIO_WFM);
+}
+static void on_nb_mode(lv_event_t *e) { (void)e; nb_mode = !nb_mode; nb_locked = 0; nb_sync_cnt = 0; }
+static void on_nb_card(lv_event_t *e)
+{
+    (void)e;
+    tx_card_idx = (tx_card_idx + 1) % 2;
+    sstv_draw_tx_preview();
+    if (nb_tx_canvas) lv_obj_invalidate(nb_tx_canvas);
+    if (nb_tx_lbl) lv_label_set_text(nb_tx_lbl, (tx_card_idx & 1) ? "TX: CHERTSEY" : "TX: MX0MXO");
+}
+static void on_nb_clr(lv_event_t *e)
+{
+    (void)e;
+    memset(nbtv_fb, 0, sizeof nbtv_fb);
+    memset(nb_plane, 0, sizeof nb_plane);
+    nb_line = nb_lpos = nb_locked = nb_frames = 0;
+    if (nb_canvas) lv_obj_invalidate(nb_canvas);
+}
+static void on_nb_tx(lv_event_t *e)
+{
+    (void)e;
+    if (radio_dig_tx_busy()) { radio_dig_tx_abort(); menu_ui_note("NBTV TX stopped"); return; }
+    nb_tx_is_wfm = nb_mode;
+    int syms = nb_tx_is_wfm ? (60 * 326) : (18 * 1824);
+    if (radio_dig_tx_start_gen(nb_tx_gen, syms, 250u, 0x3800) == 0)
+        menu_ui_note(nb_tx_is_wfm ? "TX NBTV WFM Colour (5s)" : "TX NBTV SSB Colour (8s)");
+}
+
+void nbtv_ui_open(lv_obj_t *parent)
+{
+    nb_open = 1; radio_want_audio = 1;
+    sstv_draw_tx_preview();
+
+    nb_canvas = lv_canvas_create(parent);
+    lv_canvas_set_buffer(nb_canvas, nbtv_fb, NBTV_CW, NBTV_CH, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(nb_canvas, 8, 24);
+    lv_obj_t *rl = ui_text(parent, &ui_font_semi_12, UI_CYAN, "NBTV 32L");
+    lv_obj_set_pos(rl, 12, 25);
+
+    nb_tx_canvas = lv_canvas_create(parent);
+    lv_canvas_set_buffer(nb_tx_canvas, sstv_tx_prev, TXP_W, TXP_H, LV_COLOR_FORMAT_RGB565);
+    lv_obj_set_pos(nb_tx_canvas, 160, 32);
+    nb_tx_lbl = ui_text(parent, &ui_font_semi_12, UI_AMBER, (tx_card_idx & 1) ? "TX: CHERTSEY" : "TX: MX0MXO");
+    lv_obj_set_pos(nb_tx_lbl, 166, 94);
+
+    lv_obj_t *box = ui_box(parent, 288, 22, 184, 108);
+    ui_panel_style(box, 4, UI_BG1, UI_BG1, UI_EDGE);
+    nb_info = ui_text(box, &ui_font_semi_12, UI_FG, "");
+    lv_obj_set_pos(nb_info, 8, 6); lv_obj_set_width(nb_info, 168);
+
+    mk_btn(parent,   8, 136, 78, 26, "BAND",      on_nb_band);
+    mk_btn(parent,  90, 136, 90, 26, "SSB/WFM",   on_nb_mode);
+    mk_btn(parent, 184, 136, 92, 26, "NEXT CARD", on_nb_card);
+    mk_btn(parent, 280, 136, 86, 26, "CLR/SYNC",  on_nb_clr);
+    mk_btn(parent, 370, 136, 102, 26, "TX NBTV",  on_nb_tx);
+}
+
+void nbtv_ui_close(void) { nb_open = 0; nb_canvas = nb_tx_canvas = nb_info = nb_tx_lbl = NULL; }
+
+void nbtv_ui_update(void)
+{
+    if (!nb_open || !nb_info) return;
+    static const char *const rgb_n[3] = { "R", "G", "B" };
+    char st[120];
+    lv_snprintf(st, sizeof st, "Mode: %s\nSync: %s (L%d %s)\nFrames: %d\nCard: #%d\nState: %s",
+                nb_mode ? "WFM 12.5fps Col" : "SSB 32L Colour",
+                nb_locked ? "LOCKED" : "WAIT SYNC", nb_line, rgb_n[nb_rgb % 3],
+                nb_frames, (tx_card_idx & 1) + 1,
+                radio_dig_tx_busy() ? "TX ON AIR" : "RX Colour RGB");
+    lv_label_set_text(nb_info, st);
+    if (nb_dirty && nb_canvas) { nb_dirty = 0; lv_obj_invalidate(nb_canvas); }
 }

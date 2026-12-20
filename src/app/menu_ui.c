@@ -238,7 +238,7 @@ static void on_icon_draw(lv_event_t *e)
 /* ------------------------------------------------------------ what the pages hold */
 
 enum act { A_NONE, A_SCOPE, A_SET, A_HISTORY, A_GPS, A_MYST, A_WEFAX, A_POCSAG, A_MEMORY,
-           A_ACARS, A_APRS, A_CWNAV, A_SSTV, A_PIC, A_FT8 };
+           A_ACARS, A_APRS, A_CWNAV, A_SSTV, A_PIC, A_FT8, A_NBTV };
 
 struct tile_def {
     const char *name;
@@ -254,7 +254,7 @@ static const struct tile_def menu_tiles[2][10] = {
     { { "ACARS", I_SCAN, A_ACARS }, { "APRS", I_GPS, A_APRS }, { "FT8/JS8", I_SCOPE, A_FT8 },
       { "SSTV", I_PICTURE, A_SSTV }, { "PICTURE", I_DVMEM, A_PIC }, { "WEFAX", I_PICTURE, A_WEFAX },
       { "POCSAG", I_DTMF, A_POCSAG }, { "CW/NAV", I_AUDIO, A_CWNAV }, { "GPS", I_GPS, A_GPS },
-      { "MY STN", I_CS, A_MYST } },
+      { "NBTV", I_PICTURE, A_NBTV } },
 };
 
 /* stock's SET groups, in its order; of their settings only Function's
@@ -281,7 +281,7 @@ enum { Q_HISTORY, Q_CALL, Q_N };
 /* ------------------------------------------------------------ the pages */
 
 enum page { P_NONE, P_MENU1, P_MENU2, P_SET, P_QUICK, P_GPS, P_TIME, P_FUNC, P_REF, P_WLAN, P_BATT,
-            P_SD, P_MYST, P_WEFAX, P_POCSAG, P_MEMORY, P_ACARS, P_APRS, P_CWNAV, P_SSTV, P_PIC, P_FT8 };
+            P_SD, P_MYST, P_WEFAX, P_POCSAG, P_MEMORY, P_ACARS, P_APRS, P_CWNAV, P_SSTV, P_PIC, P_FT8, P_NBTV };
 /* the pages that are lists */
 #define IS_LIST(p) ((p) == P_SET || (p) == P_QUICK || (p) == P_TIME || (p) == P_FUNC || (p) == P_MYST)
 #define ROWS 4
@@ -340,6 +340,7 @@ static void act(enum act a, const char *name)
     case A_APRS: want(P_APRS); break;
     case A_CWNAV: want(P_CWNAV); break;
     case A_SSTV: want(P_SSTV); break;
+    case A_NBTV: want(P_NBTV); break;
     case A_PIC: want(P_PIC); break;
     case A_FT8: want(P_FT8); break;
     default:
@@ -468,6 +469,7 @@ static void build_acars(void)  { pg.root = frame_docked("ACARS + GPS RADAR");   
 static void build_aprs(void)   { pg.root = frame_docked("APRS RX + GPS BEACON");  aprs_ui_open(pg.root); }
 static void build_cwnav(void)  { pg.root = frame_slim("CW AUTO / NAVTEX / DSC");  cwnav_ui_open(pg.root); }
 static void build_sstv(void)   { pg.root = frame_docked("SSTV RX & TX");          sstv_ui_open(pg.root); }
+static void build_nbtv(void)   { pg.root = frame_docked("NBTV 32-LINE COLOUR");   nbtv_ui_open(pg.root); }
 static void build_pic(void)    { pg.root = frame_docked("D-STAR PICTURE / SSDV"); pic_ui_open(pg.root); }
 static void build_ft8(void)    { pg.root = frame_docked("FT8 / FT4 / JS8CALL");   ft8_ui_open(pg.root); }
 
@@ -894,7 +896,7 @@ int menu_ui_input(const struct input_event *e)
     }
     if (e->type == INPUT_DIAL && e->id == DIAL_MAIN) {
         if (pg.at == P_WEFAX || pg.at == P_POCSAG || pg.at == P_ACARS || pg.at == P_APRS ||
-            pg.at == P_CWNAV || pg.at == P_SSTV || pg.at == P_PIC || pg.at == P_FT8)
+            pg.at == P_CWNAV || pg.at == P_SSTV || pg.at == P_PIC || pg.at == P_FT8 || pg.at == P_NBTV)
             return 0;                   /* let main screen tune live while decoding! */
         static int counts;              /* a step a detent (4 counts) */
 
@@ -934,7 +936,7 @@ int menu_ui_input(const struct input_event *e)
             if (!wifi_ui_back())        /* the list or the keyboard first */
                 want(P_SET);
         } else if (pg.at == P_GPS || pg.at == P_WEFAX || pg.at == P_POCSAG || pg.at == P_ACARS ||
-                   pg.at == P_APRS || pg.at == P_CWNAV || pg.at == P_SSTV || pg.at == P_PIC || pg.at == P_FT8)
+                   pg.at == P_APRS || pg.at == P_CWNAV || pg.at == P_SSTV || pg.at == P_PIC || pg.at == P_FT8 || pg.at == P_NBTV)
             want(P_MENU2);
         else if (pg.at == P_SET || pg.at == P_MEMORY)
             want(P_MENU1);
@@ -993,6 +995,8 @@ void menu_ui_update(int dv)
             cwnav_ui_close();
         if (pg.at == P_SSTV)
             sstv_ui_close();
+        if (pg.at == P_NBTV)
+            nbtv_ui_close();
         if (pg.at == P_PIC)
             pic_ui_close();
         if (pg.at == P_FT8)
@@ -1036,6 +1040,8 @@ void menu_ui_update(int dv)
                 build_cwnav();
             else if (pg.at == P_SSTV)
                 build_sstv();
+            else if (pg.at == P_NBTV)
+                build_nbtv();
             else if (pg.at == P_PIC)
                 build_pic();
             else if (pg.at == P_FT8)
@@ -1072,6 +1078,8 @@ void menu_ui_update(int dv)
         cwnav_ui_update();
     if (pg.at == P_SSTV)
         sstv_ui_update();
+    if (pg.at == P_NBTV)
+        nbtv_ui_update();
     if (pg.at == P_PIC)
         pic_ui_update();
     if (pg.at == P_FT8)
