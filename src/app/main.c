@@ -272,6 +272,29 @@ void app_switch_off(void)
     for (int i = 0; i < LCD_W * LCD_H; i++)
         FB[i] = 0;
     usb_stop();
+    if (charger.enabled && charger.source) {
+        /* Off-state charge monitor loop (like stock IC-705): screen, backlight,
+         * POWER LED, SD card, and RF/DSP rails are all off while we watch the
+         * BQ25713 so the orange CHARGE LED is ON only while charging and OFF
+         * when full or unplugged. Unplugging drops straight into deep standby;
+         * pressing POWER restarts straight back into the radio. */
+        power_off_prepare();
+        while (charger_off_poll()) {
+            uint32_t t0 = ticks();
+            while ((ticks() - t0) < 500u * TICKS_PER_MS) {
+                if (power_key()) {
+                    power_off_restore();
+                    uint32_t t1 = ticks();
+                    while ((ticks() - t1) < 120u * TICKS_PER_MS)
+                        ;
+                    while (power_key())
+                        ;
+                    start_boot_run();
+                    break;
+                }
+            }
+        }
+    }
     power_off();
 }
 
