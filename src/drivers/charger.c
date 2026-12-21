@@ -103,8 +103,7 @@ static void dump(void)
 void charger_switch_off(void)
 {
     if (charger.enabled && charger.source) {
-        /* Radio CPU/LCD/FPGA/DSP are off: bump charge current safely within input limit
-         * and keep CHARGE LED on while charging. */
+        /* Radio CPU/LCD/FPGA/DSP are off: bump charge current safely within input limit */
         uint16_t off_ma = (charger.vbus_mv > 9000) ? 768 :
                           (charger.input_ma >= 1500) ? 1024 :
                           (charger.input_ma >= 1000) ? 768 : 448;
@@ -116,6 +115,30 @@ void charger_switch_off(void)
     } else {
         led(0);
     }
+}
+
+int charger_off_poll(void)
+{
+    uint16_t st;
+
+    if (charger_reg(0x20, &st) || !(st & ST_SOURCE)) {
+        charger.source = 0;
+        charger.charging = 0;
+        led(0);
+        return 0;
+    }
+    charger.status = st;
+    charger.source = 1;
+    if (charger.enabled) {
+        set_reg(0x04, MAX_VOLTAGE);
+        set_reg(0x02, (uint16_t)(charger.charge_ma / 64 << 6));
+        set_reg(0x00, OPTION0_CHARGE);
+    } else {
+        set_reg(0x00, OPTION0_INHIBIT);
+    }
+    charger.charging = charger.enabled && (st & ST_CHARGING);
+    led(charger.charging);
+    return 1;
 }
 
 void charger_poll(void)

@@ -43,7 +43,7 @@ void power_led(int on)
     PM10 &= ~PWRDS;                     /* output */
 }
 
-void power_off(void)
+void power_off_prepare(void)
 {
     power_led(0);
     while (power_key())                 /* let go first, or that press wakes us */
@@ -51,6 +51,17 @@ void power_off(void)
     lcd_off();
     P11 &= ~SDPWS;
     P7 &= ~PWRS;
+}
+
+void power_off_restore(void)
+{
+    P11 |= SDPWS;
+    P7 |= PWRS;
+}
+
+void power_off(void)
+{
+    power_off_prepare();
     L2_POWER_CTRL = 1;                  /* L2 cache controller: standby mode */
     (void)L2_POWER_CTRL;
     DSCTR = 0;                          /* wake up through the normal boot */

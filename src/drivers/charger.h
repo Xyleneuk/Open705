@@ -33,6 +33,10 @@ void charger_poll(void);
  * charger goes on as set (charging, if it was, until the chip finds the
  * battery full); stock's boot inhibits it again at the next power-on. */
 void charger_switch_off(void);
+/* While powered off with a source connected: re-read BQ25713, update CHARGE LED
+ * (on only while actively charging, off when full or unplugged), return 1 while
+ * external power is still present, 0 once unplugged. */
+int charger_off_poll(void);
 
 /* For the console (another task: the bus is charger_poll()'s): set
  * charger_dump_wanted, and the next charger_poll() reads the charger's

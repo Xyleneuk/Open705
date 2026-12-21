@@ -9,6 +9,8 @@ void power_led(int on);                 /* steady on while a program runs */
  * LCD, the SD slot and the rails off, the CPU into deep standby. Only POWER
  * wakes it again, through the hook. Anything else (USB) the caller stops
  * first. */
+void power_off_prepare(void);
+void power_off_restore(void);
 void __attribute__((noreturn)) power_off(void);
 
 #endif
