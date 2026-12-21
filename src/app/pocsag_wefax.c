@@ -1,7 +1,9 @@
 /* POCSAG (512/1200/2400 baud, UK DAPNET 439.9875 MHz) and HF WEFAX
  * (120 LPM, 1500-2300 Hz USB, e.g. Northwood GYA 4610/8040/11087 kHz)
  * decoders running on Open705's 16 kHz receive audio stream. */
+#define LOG_TAG "flex"
 #include "pocsag_wefax.h"
+#include "log.h"
 #include "app_math.h"
 #include "theme.h"
 #include "radio.h"
@@ -385,6 +387,9 @@ static void flex_parse_frame(void)
         return;
     int addr_start = (int)((biw >> 8) & 3u) + 1;
     int vec_start  = (int)((biw >> 10) & 0x3Fu);
+    if (flx.frames % 8 == 0) {
+        LOGI("F%03u biw=%08lx a=%d v=%d", flx.cur_frm, (unsigned long)biw, addr_start, vec_start);
+    }
     if (vec_start <= addr_start || vec_start >= 87)
         return;
 
@@ -463,9 +468,9 @@ static void flex_bit(int raw_bit)
     flx.shift = (flx.shift << 1) | (uint32_t)(raw_bit & 1);
     if (flx.state == 0) {
         if (__builtin_popcount(flx.shift ^ FLEX_SYNC1_1600_2) <= 1) {
-            flx.state = 1; flx.inv = 0; flx.bit_cnt = 0; flx.fiw = 0;
-        } else if (__builtin_popcount(flx.shift ^ FLEX_SYNC1_1600_2I) <= 1) {
             flx.state = 1; flx.inv = 1; flx.bit_cnt = 0; flx.fiw = 0;
+        } else if (__builtin_popcount(flx.shift ^ FLEX_SYNC1_1600_2I) <= 1) {
+            flx.state = 1; flx.inv = 0; flx.bit_cnt = 0; flx.fiw = 0;
         }
         return;
     }
