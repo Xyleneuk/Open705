@@ -27,20 +27,22 @@ void remote_leave_usb(void)
     usb_stop();
 }
 
-static void boot_again(const char *why, uint32_t magic)
+static const struct header *staged_h;
+
+int stage_boot(void)
+{
+    staged_h = load_file("BOOT.BIN", STAGE, STAGE_MAX, BOOT_MAX);
+    return staged_h != 0;
+}
+
+static void jump_staged(const struct header *h, const char *why, uint32_t magic)
 {
     int n = 0;
-
-    const struct header *h = load_file("BOOT.BIN", STAGE, STAGE_MAX, BOOT_MAX);
     void (*tramp)(const void *, void *, uint32_t, uint32_t) = (void *)TRAMP;
 
     if (!h)
         return;
-    say("starting BOOT.BIN, %lu bytes at %08lx\n", h->size, h->load);
-    remote_leave_usb();
     __asm__ volatile("cpsid if");       /* whatever ran, it stops here */
-    /* every DMA channel too: one may still be writing into RAM that the
-     * next program is loaded over (the band scope, drivers/scope_rx.c) */
     for (int c = 0; c < 16; c++)
         REG32((c < 8 ? 0xE8200028u : 0xE8200428u) + 0x40u * (c & 7)) = 0x2 | 0x8;  /* CLREN, SWRST */
     mmu_off();                          /* the staged image in RAM, caches off */
@@ -53,6 +55,22 @@ static void boot_again(const char *why, uint32_t magic)
     REMOTE_STAY = magic;
     __asm__ volatile("dsb\n\tisb");
     tramp(STAGE + 512, (void *)h->load, (h->size + 3) / 4, h->entry);
+}
+
+void start_boot_staged(void)
+{
+    jump_staged(staged_h, 0, REMOTE_RUN_MAGIC);
+}
+
+static void boot_again(const char *why, uint32_t magic)
+{
+    const struct header *h = load_file("BOOT.BIN", STAGE, STAGE_MAX, BOOT_MAX);
+
+    if (!h)
+        return;
+    say("starting BOOT.BIN, %lu bytes at %08lx\n", h->size, h->load);
+    remote_leave_usb();
+    jump_staged(h, why, magic);
 }
 
 void start_boot(const char *why)
