@@ -106,6 +106,8 @@ void start_boot(const char *why);
 /* BOOT.BIN again, which starts APP.BIN at once ("restart"; an older
  * BOOT.BIN takes it for a power-on); returns only if it cannot */
 void start_boot_run(void);
+int  stage_boot(void);                  /* pre-load BOOT.BIN into STAGE while SD is alive */
+void start_boot_staged(void);           /* boot pre-loaded STAGE without touching SD */
 
 /* the common commands, for programs that make their own table */
 int cmd_put(int argc, char **argv);
