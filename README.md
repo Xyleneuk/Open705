@@ -10,14 +10,16 @@
   <img src="docs/images/open705_modes_showcase.png" width="760" alt="Open705 Community Fork All Modes Showcase on Icom IC-705">
 </p>
 
-## 3-Boot Single microSD Card Setup (Latest Direction)
+## Dual-Boot Single microSD Card Setup (2 Active + 3rd Ready to Swap)
+Because **Open705**, **BI1BIF**, and **SQ6EMM** all hook the same 64 KiB IC-705 bootstrap (`0x4944` / `0x5000`), **only two firmwares can be active at a time** — Open705 sits on the microSD card alongside **either** BI1BIF **or** SQ6EMM (not both simultaneously), while the third `.dat` stays on the same card for a ~2-minute swap via `Firmware Update`.
+
 This fork focuses **Open705** on **wide-discriminator / 24 kHz Complex I/Q RX decoders** (`ACARS + VDL Mode 2`, `HF WEFAX` with upward scroll + APT auto-sync + Wi-Fi `/wefax.bmp` pull, `POCSAG 512/1200/2400 + FLEX 1600`, `DWD RTTY WX`, `NAVTEX 518 kHz`) **plus digital voice TX & RX** (`DMR`, `YSF`, `P25`, `M17`, `NXDN`).
 
-Meanwhile, the two stock-based firmwares share the internal **A/B flash slots**:
+Pick one stock-based partner to sit in flash alongside Open705:
 - **[BI1BIF `v1.10.0`](https://github.com/BI1BIF/IC-705-Firmware):** full-auto FT8/FT4 QSOs, CW Decode, 23-mode SSTV RX/TX, APRS + offline `BJVEC.MAP`, D-STAR.
 - **[SQ6EMM `20261204v17`](https://github.com/sq6emm/icom-custom-firmware):** weak-signal ICAP apps (clean 8-app cap: `FT8`, `JT4`, `PI4`, `Q65`, `WSPR`, `APRS` v6, `PSK3`, `WEB`), PSKReporter, transverters, D-STAR.
 
-**Switching on one card:** short press **`POWER`** (SD in) → **Open705** · hold **`POWER` (~0.5 s)** → active flash slot (**BI1BIF** / **SQ6EMM**) · remove SD + hold **`POWER` (~3 s)** → flip **Slot A / Slot B**. *(Note: flashing any stock/BI1BIF/SQ6EMM `.dat` replaces the shared 64 KiB bootstrap, so re-flash `705SDB40.dat` once afterward to restore Open705 SD boot.)*
+**Switching:** short press **`POWER`** (SD in) → **Open705** · hold **`POWER` (~0.5 s)** → active flash firmware. *(Flashing any BI1BIF/SQ6EMM `.dat` replaces the 64 KiB bootstrap; re-flash an SD-boot `.dat` once afterward to restore Open705 SD boot.)*
 
 ## What's Added in This Community Fork
 - **VHF ACARS + Live GPS-Centered Radar:** Real 2400 bd AM-MSK ARINC 618 decoder (1800 Hz mixer, 1100 Hz Butterworth LPF, 4-phase slicer, exact CRC-16-Kermit), 50/150/300 km GPS radar rings, country flags & airport tower icon, strict MSN + Flight ID extraction, human-readable ARINC 620 / ATC CPDLC translation, and tap-for-message-history.
