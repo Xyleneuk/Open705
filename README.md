@@ -10,6 +10,15 @@
   <img src="docs/images/open705_modes_showcase.png" width="760" alt="Open705 Community Fork All Modes Showcase on Icom IC-705">
 </p>
 
+## 3-Boot Single microSD Card Setup (Latest Direction)
+This fork focuses **Open705** on **wide-discriminator / 24 kHz Complex I/Q RX decoders** (`ACARS + VDL Mode 2`, `HF WEFAX` with upward scroll + APT auto-sync + Wi-Fi `/wefax.bmp` pull, `POCSAG 512/1200/2400 + FLEX 1600`, `DWD RTTY WX`, `NAVTEX 518 kHz`) **plus digital voice TX & RX** (`DMR`, `YSF`, `P25`, `M17`, `NXDN`).
+
+Meanwhile, the two stock-based firmwares share the internal **A/B flash slots**:
+- **[BI1BIF `v1.10.0`](https://github.com/BI1BIF/IC-705-Firmware):** full-auto FT8/FT4 QSOs, CW Decode, 23-mode SSTV RX/TX, APRS + offline `BJVEC.MAP`, D-STAR.
+- **[SQ6EMM `20261204v17`](https://github.com/sq6emm/icom-custom-firmware):** weak-signal ICAP apps (clean 8-app cap: `FT8`, `JT4`, `PI4`, `Q65`, `WSPR`, `APRS` v6, `PSK3`, `WEB`), PSKReporter, transverters, D-STAR.
+
+**Switching on one card:** short press **`POWER`** (SD in) → **Open705** · hold **`POWER` (~0.5 s)** → active flash slot (**BI1BIF** / **SQ6EMM**) · remove SD + hold **`POWER` (~3 s)** → flip **Slot A / Slot B**. *(Note: flashing any stock/BI1BIF/SQ6EMM `.dat` replaces the shared 64 KiB bootstrap, so re-flash `705SDB40.dat` once afterward to restore Open705 SD boot.)*
+
 ## What's Added in This Community Fork
 - **VHF ACARS + Live GPS-Centered Radar:** Real 2400 bd AM-MSK ARINC 618 decoder (1800 Hz mixer, 1100 Hz Butterworth LPF, 4-phase slicer, exact CRC-16-Kermit), 50/150/300 km GPS radar rings, country flags & airport tower icon, strict MSN + Flight ID extraction, human-readable ARINC 620 / ATC CPDLC translation, and tap-for-message-history.
 - **Real 174-bit LDPC FT8 / FT4 / JS8Call:** Powered by MIT-licensed [kgoba/ft8_lib](https://github.com/kgoba/ft8_lib) on a dedicated FreeRTOS task with NEON FPU KissFFT waterfall, UTC Slot A/B bar, country flags, TX CQ / Auto-QSO, and automatic ADIF logging to `\IC-705\QSOLOG.ADI`.
