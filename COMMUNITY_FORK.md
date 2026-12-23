@@ -12,6 +12,20 @@ No personal callsign or local repeaters are hardcoded in this branch:
 2. Open **`MENU → Page 1 → MEMORY`** to tune, add, edit, or delete up to **128 channels** (persisted to `\IC-705\MEMS.BIN` on your SD card), including TX offset, FM `TONE` / `TSQL` + CTCSS, D-STAR (`RPT1`/`RPT2`/`UR`), and DMR (`TG`/`CC`/`TS`).
 3. Drop `.JPG` or `.BIN` images (up to 8 KB) into **`\IC-705\Picture\`** on your SD card to scroll and send them via D-STAR Picture / SSDV.
 
+## 3-Boot Single microSD Card Philosophy (Why This Fork Focuses on RX + Digital Voice)
+Instead of crowding every mode into one menu, this fork is designed to live on a **single microSD card** alongside the two stock-based community firmwares:
+
+- **Open705 (SD boot — this fork):** Focused on **wide-discriminator / 24 kHz Complex I/Q RX decoders** that stock firmware cannot run natively — **`ACARS` + `VDL Mode 2`** (5-channel cycler + CRT radar), **`HF WEFAX`** (120 LPM, upward scroll, APT `300/450 Hz` auto-sync, numbered `WEFAXnnn.BMP` auto-save & Wi-Fi `/wefax.bmp` pull), **`POCSAG` (`512/1200/2400`) + `Motorola FLEX 1600/2-FSK`**, **`DWD RTTY WX`**, and **`NAVTEX 518 kHz`** — **plus full digital voice TX & RX** for **`DMR`, `YSF (C4FM)`, `P25`, `M17`, and `NXDN`**.
+- **BI1BIF (`v1.10.0`, internal flash slot — Icom `1.40`):** Dedicated to **full-auto FT8/FT4 QSOs**, **CW Decode**, **23-mode SSTV RX/TX**, **APRS 1200 bd** with offline `BJVEC.MAP` vector maps & APRS-IS, and native **D-STAR**.
+- **SQ6EMM (`20261204v17`, internal flash slot — Icom `1.41`):** Dedicated to **weak-signal ICAP apps** (clean 8-app cap: `FT8`, `JT4`, `PI4`, `Q65`, `WSPR`, `APRS` v6, `PSK3`, `WEB`), **PSKReporter** spotting, `ICAPQSO.ADI` logging, **transverters** (`TRV1–TRV8` up to 122 GHz), and native **D-STAR**.
+
+**How switching works on one card:**
+- **Short press `POWER`** (SD card in) → boots **Open705** (RX decoders + DMR/YSF/P25/M17/NXDN).
+- **Hold `POWER` (~0.5 s)** → yields to the active internal flash slot (**BI1BIF** or **SQ6EMM**).
+- **Remove SD + hold `POWER` (~3 s)** → flips between internal **Slot A** and **Slot B**.
+
+> Credits: **[VA3BPF/Open705](https://github.com/va3bpf/Open705)** · **[BI1BIF/IC-705-Firmware](https://github.com/BI1BIF/IC-705-Firmware)** · **[sq6emm/icom-custom-firmware](https://github.com/sq6emm/icom-custom-firmware)** & **[sq6emm/icap-sdk](https://github.com/sq6emm/icap-sdk)**.
+
 ## Community Additions Built on Open705 v0.4.0
 - **SHARC DSP (`DSPPROG.BIN`):**
   - Programmable FM **CTCSS TX (`0x71`)** and noise-ratio-gated **FM TSQL RX** (`nfm.c`).
