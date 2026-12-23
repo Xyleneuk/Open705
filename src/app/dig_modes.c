@@ -1310,7 +1310,7 @@ void aprs_ui_update(void)
  * ============================================================================ */
 static lv_obj_t *cn_hdr, *cn_txt_lbl, *cn_lock_dot;
 static volatile int cn_open;
-static int cn_mode;                     /* 0: CW, 1: NAVTEX/DSC, 2: PSK31, 3: RTTY 50bd 425Hz + SYNOP */
+static int cn_mode = 3;                 /* 1: NAVTEX/DSC, 3: RTTY 50bd 450Hz + SYNOP (RX-only build) */
 static int rtty_freq_idx;
 static char cn_buf[220];
 static int cn_len;
@@ -1730,24 +1730,23 @@ static void on_cn_518(lv_event_t *e)  { (void)e; cn_mode = 1; cn_len = 0; cn_buf
 void cwnav_ui_open(lv_obj_t *parent)
 {
     cn_open = 1; radio_want_audio = 1;
+    if (cn_mode != 1 && cn_mode != 3) cn_mode = 3;  /* RTTY WX / NAVTEX only */
+    radio_request(cn_mode == 1 ? 518000u : 4581500u, RADIO_USB);
     cn_lock_dot = ui_box(parent, 8, 5, 10, 10);
     lv_obj_set_style_radius(cn_lock_dot, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(cn_lock_dot, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(cn_lock_dot, ui_c(0x304050), 0);
 
-    cn_hdr = ui_text(parent, &ui_font_semi_12, UI_AMBER, "CW AUTO (Scope above!)");
+    cn_hdr = ui_text(parent, &ui_font_semi_12, UI_AMBER, "DWD RTTY WX / NAVTEX 518");
     lv_obj_set_pos(cn_hdr, 22, 3);
 
     lv_obj_t *box = ui_box(parent, 6, 19, 468, 28);
     ui_panel_style(box, 3, UI_BG1, UI_BG1, UI_EDGE);
-    cn_txt_lbl = ui_text(box, &ui_font_semi_14, UI_FG, "Waiting for 700Hz CW carrier...");
+    cn_txt_lbl = ui_text(box, &ui_font_semi_14, UI_FG, "Tap RTTY WX (DWD) or NAVTEX 518...");
     lv_obj_set_pos(cn_txt_lbl, 6, 4); lv_obj_set_width(cn_txt_lbl, 456);
 
-    mk_small_btn(parent,   6, 50,  86, 22, "CW AUTO",    on_cn_cw);
-    mk_small_btn(parent,  96, 50,  86, 22, "PSK31 20m",  on_cn_psk);
-    mk_small_btn(parent, 186, 50,  86, 22, "TX PSK31",   on_cn_psk_tx);
-    mk_small_btn(parent, 276, 50,  98, 22, "RTTY WX",    on_cn_rtty_wx);
-    mk_small_btn(parent, 378, 50,  96, 22, "NAVTEX 518", on_cn_518);
+    mk_small_btn(parent,   6, 50, 228, 22, "RTTY WX (DWD)", on_cn_rtty_wx);
+    mk_small_btn(parent, 246, 50, 228, 22, "NAVTEX 518",    on_cn_518);
 }
 
 void cwnav_ui_close(void) { cn_open = 0; cn_hdr = cn_txt_lbl = cn_lock_dot = NULL; }

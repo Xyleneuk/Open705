@@ -562,7 +562,7 @@ static void pocsag_sample(int16_t s)
  * ============================================================================ */
 #define WF_W 400
 #define WF_H 150
-#define WF_FULL_H 500                           /* 250 seconds = full weather fax chart */
+#define WF_FULL_H 1200                          /* 600 seconds (10 min) = full DWD chart */
 #define WF_BMP_HDR (14 + 40 + 1024)             /* 8-bit greyscale BMP header */
 #define WF_SAMPLES_PER_LINE (AUDIO_FS / 2)      /* 120 LPM = 2 lines/sec = 8000 samples */
 #define WF_PI 3.14159265f
@@ -581,6 +581,12 @@ static struct {
     volatile uint32_t lines;
     volatile uint32_t dirty;
     volatile int want_save;
+    volatile int save_auto;
+    uint32_t save_seq;
+    /* APT 300 Hz start / 450 Hz stop detector */
+    int apt_prev, apt_edges, apt_samples;
+    int apt_start_cnt, apt_stop_cnt;
+    volatile int auto_on;
 } wf;
 
 static void wf_put_le16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
@@ -613,7 +619,9 @@ static uint32_t wf_build_bmp_hdr(int rows)
 
 const uint8_t *wefax_get_bmp(uint32_t *out_len)
 {
-    uint32_t tot = wf_build_bmp_hdr(wf.full_y > 0 ? wf.full_y : WF_H);
+    int rows = (wf.lines < WF_FULL_H) ? (int)wf.lines : WF_FULL_H;
+    if (rows < 16) rows = WF_H;
+    uint32_t tot = wf_build_bmp_hdr(rows);
     if (out_len) *out_len = tot;
     return wf_bmp;
 }
@@ -643,9 +651,24 @@ void wefax_file_poll(void)
         fat_write(ic705_dir, "PAGERS.BIN", (const uint8_t *)&pagers, sizeof pagers, 0x5B87, 0);
     }
     if (wf.want_save) {
+        int is_auto = wf.save_auto;
         wf.want_save = 0;
-        uint32_t tot = wf_build_bmp_hdr(wf.full_y > 0 ? wf.full_y : WF_H);
+        wf.save_auto = 0;
+        int rows = (wf.lines < WF_FULL_H) ? (int)wf.lines : WF_FULL_H;
+        if (rows < 16) rows = 16;
+        uint32_t tot = wf_build_bmp_hdr(rows);
         fat_write(ic705_dir, "WEFAX.BMP", wf_bmp, tot, 0x5B87, 0);
+        if (is_auto && rows >= 40) {
+            char nm[16];
+            uint32_t n = ++wf.save_seq;
+            if (n > 999) n = 1;
+            nm[0]='W'; nm[1]='E'; nm[2]='F'; nm[3]='A'; nm[4]='X';
+            nm[5]=(char)('0' + (n / 100) % 10);
+            nm[6]=(char)('0' + (n / 10) % 10);
+            nm[7]=(char)('0' + n % 10);
+            nm[8]='.'; nm[9]='B'; nm[10]='M'; nm[11]='P'; nm[12]=0;
+            fat_write(ic705_dir, nm, wf_bmp, tot, 0x5B87, 0);
+        }
     }
 }
 
@@ -677,37 +700,64 @@ static void wefax_sample(int16_t s)
     if (df >  600.0f) df =  600.0f;
     wf.dacc += df;
 
+    /* APT 300 Hz start / 450 Hz stop tone detector on raw 8 kHz stream (zero aliasing!) */
+    int hi = (df > 0.0f);
+    if (hi != wf.apt_prev) {
+        wf.apt_prev = hi;
+        wf.apt_edges++;
+    }
+
     if (++wf.pix_samples >= (WF_SAMPLES_PER_LINE / WF_W)) {
         float hz = 1900.0f + (wf.dacc / (float)wf.pix_samples);
         wf.dacc = 0.0f;
         wf.pix_samples = 0;
-        wf.tone_hz = (wf.tone_hz * 3 + (int)hz) / 4;
-
-        /* Map 1500 Hz (black) .. 2300 Hz (white) with crisp contrast */
-        int lum = (int)((hz - 1500.0f) * (255.0f / 800.0f));
-        if (lum < 0) lum = 0;
-        if (lum > 255) lum = 255;
+        /* Map 1500 Hz (black) .. 2300 Hz (white) with crisp contrast; guard against NaN/dropout */
+        int lum;
+        if (!(hz == hz) || hz < 800.0f || hz > 3200.0f || den < 1e-5f) {
+            lum = 220; /* hold soft light grey on brief fade/dropout instead of black bar */
+        } else {
+            lum = (int)((hz - 1500.0f) * (255.0f / 800.0f));
+            if (lum < 0) lum = 0;
+            if (lum > 255) lum = 255;
+            wf.tone_hz = (wf.tone_hz * 3 + (int)hz) / 4;
+        }
 
         int raw_x = wf.cur_x;
         wf.col_sum[raw_x] = (wf.col_sum[raw_x] * 7u + (uint32_t)lum) / 8u;
         int px = (raw_x + wf.shift_x) % WF_W;
-        wf_buf[wf.cur_y * WF_W + px] = gray565(lum);
-        if (wf.full_y < WF_FULL_H)
-            wf_bmp[WF_BMP_HDR + wf.full_y * WF_W + px] = (uint8_t)lum;
+        wf_bmp[WF_BMP_HDR + wf.full_y * WF_W + px] = (uint8_t)lum;
 
         if (++wf.cur_x >= WF_W) {
+            /* Edges per 0.5 s line: 300 Hz ~= 300 edges, 450 Hz ~= 450 edges */
+            int e = wf.apt_edges;
+            wf.apt_edges = 0;
+            if (e >= 260 && e <= 340) {
+                wf.apt_stop_cnt = 0;
+                if (++wf.apt_start_cnt >= 4 && wf.lines > 20) {
+                    /* New chart starting! Auto-reset cleanly */
+                    wf.apt_start_cnt = 0;
+                    wf.cur_y = wf.full_y = 0;
+                    wf.lines = 0;
+                    memset(wf_bmp + WF_BMP_HDR, 0, WF_W * WF_FULL_H);
+                }
+            } else if (e >= 410 && e <= 490) {
+                wf.apt_start_cnt = 0;
+                if (++wf.apt_stop_cnt >= 4 && wf.lines >= 40) {
+                    /* Chart finished! Auto-save numbered WEFAXnnn.BMP */
+                    wf.apt_stop_cnt = 0;
+                    wf.save_auto = 1;
+                    wf.want_save = 1;
+                }
+            } else {
+                if (wf.apt_start_cnt > 0) wf.apt_start_cnt--;
+                if (wf.apt_stop_cnt > 0) wf.apt_stop_cnt--;
+            }
+
             wf.cur_x = 0;
             wf.lines++;
-            if (wf.full_y < WF_FULL_H) {
-                wf.full_y++;
-            } else {
-                memmove(wf_bmp + WF_BMP_HDR, wf_bmp + WF_BMP_HDR + WF_W,
-                        (size_t)(WF_W * (WF_FULL_H - 1)));
-            }
-            if (++wf.cur_y >= WF_H) {
-                memmove(wf_buf, wf_buf + WF_W, (size_t)(WF_W * (WF_H - 1)) * sizeof(uint16_t));
-                wf.cur_y = WF_H - 1;
-            }
+            /* Ring-buffer wrap in wf_bmp (ZERO memmove inside audio DMA callback!) */
+            if (++wf.full_y >= WF_FULL_H)
+                wf.full_y = 0;
             wf.dirty++;
         }
     }
@@ -1036,6 +1086,7 @@ void wefax_ui_open(lv_obj_t *parent)
     wf.tone_hz = 1900;
     radio_want_audio = 1;
     wf_shown_dirty = wf.dirty - 1;
+    radio_request(3853100u, RADIO_USB);
 
     small_btn(parent,  12, 34, 74, 26, "3853 DWD", on_wf_freq, (void *)(uintptr_t)3853100u, 0);
     small_btn(parent,  90, 34, 74, 26, "4608 GYA", on_wf_freq, (void *)(uintptr_t)4608100u, 0);
@@ -1066,13 +1117,32 @@ void wefax_ui_update(void)
 {
     if (!wf_status || !wf_canvas)
         return;
-    char st[80];
-    lv_snprintf(st, sizeof st, "%lu.%03lu kHz USB  |  120 LPM  |  tone %d Hz  |  lines %lu",
-                (unsigned long)(radio.hz / 1000), (unsigned long)(radio.hz % 1000),
-                wf.tone_hz, (unsigned long)wf.lines);
-    lv_label_set_text(wf_status, st);
+    static uint32_t last_lines = 0xFFFFFFFFu, last_hz = 0;
+    static int last_tone = -1;
+    if (last_lines != wf.lines || last_hz != radio.hz || last_tone != wf.tone_hz) {
+        last_lines = wf.lines; last_hz = radio.hz; last_tone = wf.tone_hz;
+        char st[80];
+        lv_snprintf(st, sizeof st, "%lu.%03lu kHz USB | 120 LPM | %d Hz | lines %lu",
+                    (unsigned long)(radio.hz / 1000), (unsigned long)(radio.hz % 1000),
+                    wf.tone_hz, (unsigned long)wf.lines);
+        lv_label_set_text(wf_status, st);
+    }
     if (wf_shown_dirty != wf.dirty) {
         wf_shown_dirty = wf.dirty;
+        /* Render latest WF_H rows from wf_bmp ring buffer on GUI task (scrolls UP once full!) */
+        uint32_t total = wf.lines;
+        int show = (total < WF_H) ? (int)total : WF_H;
+        int cur_row = wf.full_y; /* next row being written (last completed row is cur_row - 1) */
+        int start = (total < WF_H) ? 0 : ((cur_row - WF_H + WF_FULL_H) % WF_FULL_H);
+        for (int y = 0; y < show; y++) {
+            int sy = (start + y) % WF_FULL_H;
+            const uint8_t *src = wf_bmp + WF_BMP_HDR + sy * WF_W;
+            uint16_t *dst = wf_buf + y * WF_W;
+            for (int x = 0; x < WF_W; x++)
+                dst[x] = gray565(src[x]);
+        }
+        if (show < WF_H)
+            memset(wf_buf + show * WF_W, 0, (size_t)((WF_H - show) * WF_W) * sizeof(uint16_t));
         lv_obj_invalidate(wf_canvas);
     }
 }

@@ -673,7 +673,7 @@ static void mode_chosen(int mode)
 static void open_mode_popup(void)
 {
     for (int i = 0; i < RADIO_MODES; i++)
-        modes[i].enabled = radio_mode_ok(i, tuned());
+        modes[i].enabled = (i != RADIO_DV) && radio_mode_ok(i, tuned());
     ui_mode_popup_open(modes, RADIO_MODES, tuned_mode(), where_text(), mode_chosen);
 }
 

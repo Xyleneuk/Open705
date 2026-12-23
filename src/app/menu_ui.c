@@ -251,10 +251,11 @@ static const struct tile_def menu_tiles[2][10] = {
       { "METER", I_METER, A_NONE }, { "SWR", I_SWR, A_NONE }, { "MEMORY", I_MEMORY, A_MEMORY },
       { "SCAN", I_SCAN, A_NONE }, { "MPAD", I_MPAD, A_NONE }, { "RECORD", I_RECORD, A_NONE },
       { "SET", I_SET, A_SET } },
-    { { "ACARS", I_SCAN, A_ACARS }, { "APRS", I_GPS, A_APRS }, { "FT8/JS8", I_SCOPE, A_FT8 },
-      { "SSTV", I_PICTURE, A_SSTV }, { "PICTURE", I_DVMEM, A_PIC }, { "WEFAX", I_PICTURE, A_WEFAX },
-      { "POCSAG", I_DTMF, A_POCSAG }, { "CW/NAV", I_AUDIO, A_CWNAV }, { "GPS", I_GPS, A_GPS },
-      { "NBTV", I_PICTURE, A_NBTV } },
+    { { "ACARS", I_SCAN, A_ACARS }, { "WEFAX", I_PICTURE, A_WEFAX },
+      { "POCSAG", I_DTMF, A_POCSAG }, { "RTTY/NAV", I_AUDIO, A_CWNAV },
+      { "GPS", I_GPS, A_GPS },
+      { "", I_SCOPE, A_NONE }, { "", I_SCOPE, A_NONE }, { "", I_SCOPE, A_NONE },
+      { "", I_SCOPE, A_NONE }, { "", I_SCOPE, A_NONE } },
 };
 
 /* stock's SET groups, in its order; of their settings only Function's
@@ -514,6 +515,7 @@ static void build_menu(int second)
     pg.root = frame(0, "MENU");
     for (int i = 0; i < 10; i++) {
         const struct tile_def *d = &menu_tiles[second][i];
+        if (!d->name[0]) continue;
         lv_obj_t *t = key(pg.root, 6 + (i % 5) * 94, BAR_H + 6 + (i / 5) * 88, 88, 82, on_tile,
                           (void *)(intptr_t)i), *l;
 
